@@ -258,6 +258,7 @@ mh_equip_swap_copy_source         = "lobby_task.ovl 0x09A7E05C immediate 4"  # O
 mh_equip_swap_release_slot        = "lobby_task.ovl 0x09A7E0A0 immediate 4"  # PlayerManager::releasePlayer(slot)
 mh_lobby_model_memory_set   = "lobby_task.ovl 0x09A6C7DC call" # ObjManager::setFixMemoryMap has given slots 0-3 memory
 mh_player_fix_vram_end      = "executable 0x08866BCC call"     # ObjManager::getPlayerFixVram(slot, piece) returns v1 + v0 (v1 the VRAM base + a1, a1 = slot * 0x1A800)
+mh_player_draw              = "executable 0x088DB0A0 call"     # PlayerManager::draw (a0): queues the PLAYER object list, skipping those with SKIP_DRAW
 mh_model_slots_copy         = "executable 0x08867058 call"     # ObjManager slot copy entry (a1 to, a2 from, a3 mode)
 mh_hall_seat_update         = "lobby_task.ovl 0x09AAC0A4 call" # a hunter seated at a hall table, each frame (s1 the Player)
 mh_hall_guide_stand_up      = "executable 0x08836C78 call"     # the action guide has printed Stand Up (s3 the Player, s4 the cockpit)

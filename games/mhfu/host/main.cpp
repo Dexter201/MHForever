@@ -392,6 +392,49 @@ void on_lobby_model_memory_set(Runtime &rt, Context &) {
 }
 
 // Before getPlayerFixVram returns v1 + v0 (in the jr's delay slot): a1 is slot * 0x1A800, v1 the lobby's VRAM base + a1.
+void hub_log(const char *format, ...);
+
+// Clone test: the lobby fades in and shows only the hunters of slots 1-3 (SKIP_DRAW, drawFlags bit 4, stays set on others).
+// Right before PlayerManager::draw queues the player list, the clone is shown at full fade.
+void on_player_draw(Runtime &rt, Context &) {
+    if (!clone_test()) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    const std::uint32_t manager = m.load32(*region::mh_player_manager);
+    if (manager == 0 || !m.contains(manager + 12, 24)) return;
+    const std::uint32_t clone = m.load32(manager + 12 + clone_slot() * 4);
+    if (clone == 0 || !m.contains(clone, 0x240)) return;
+    // ObjBase: position at +0x200 and next_position at +0x210 (what the camera culling reads), scale at +0x220, alpha at
+    // +0x230. The clone follows slot 1's hunter, 80 units to its side.
+    const std::uint32_t source = m.load32(manager + 12 + 4);
+    if (source != 0 && m.contains(source, 0x240)) {
+        for (std::uint32_t field : {0x200u, 0x210u}) {
+            float x;
+            const std::uint32_t xs = m.load32(source + field);
+            std::memcpy(&x, &xs, 4);
+            x += 80.0f;
+            std::uint32_t moved;
+            std::memcpy(&moved, &x, 4);
+            m.store32(clone + field, moved);
+            m.store32(clone + field + 4, m.load32(source + field + 4));
+            m.store32(clone + field + 8, m.load32(source + field + 8));
+        }
+    }
+    static std::uint32_t calls = 0;
+    if (++calls % 300 == 1) {
+        float v[8];
+        const std::uint32_t at[8] = {source + 0x200, source + 0x204, source + 0x208, source + 0x220,
+                                     clone + 0x200, clone + 0x204, clone + 0x208, clone + 0x220};
+        for (int k = 0; k < 8; ++k) {
+            const std::uint32_t w = source != 0 || k >= 4 ? m.load32(at[k]) : 0;
+            std::memcpy(&v[k], &w, 4);
+        }
+        hub_log("[hub] draw hook %u: clone flags %X; slot 1 position (%.0f,%.0f,%.0f) scale %.2f; clone (%.0f,%.0f,%.0f) scale %.2f\n",
+                calls, m.load32(clone + 4), v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
+    m.store32(clone + 4, m.load32(clone + 4) & ~4u);
+    m.store8(clone + 0x230, std::uint8_t{0xFF});
+}
+
 void on_player_fix_vram_end(Runtime &, Context &ctx) {
     const std::uint32_t slot_offset = ctx.gpr[5];
     if (g_extra_fix_vram == 0 || slot_offset < 4 * kPlayerFixVramSize) return;
@@ -521,22 +564,6 @@ void hub_clone_test(Runtime &rt, Context &ctx) {
     }
     if (done) {
         ++frames;
-        // The clone gets no position from the network: it follows slot 1's hunter, 80 units to its side.
-        if (m.contains(manager + 12, 24)) {
-            const std::uint32_t source = m.load32(manager + 12 + 4);
-            const std::uint32_t clone = m.load32(manager + 12 + clone_slot() * 4);
-            if (source != 0 && clone != 0 && m.contains(source + 0x40, 12) && m.contains(clone + 0x40, 12)) {
-                float x;
-                const std::uint32_t xs = m.load32(source + 0x40);
-                std::memcpy(&x, &xs, 4);
-                x += 80.0f;
-                std::uint32_t moved;
-                std::memcpy(&moved, &x, 4);
-                m.store32(clone + 0x40, moved);
-                m.store32(clone + 0x44, m.load32(source + 0x44));
-                m.store32(clone + 0x48, m.load32(source + 0x48));
-            }
-        }
         // The lobby's queue: 8 entries of 0x84 bytes {u32 kind, u32 slot, ...}, the head one in progress, its step at +0x420.
         if (queue_now != 0 && frames <= 900 && frames % 5 == 0) {
             static std::uint32_t last[3] = {~0u, ~0u, ~0u};
@@ -564,6 +591,24 @@ void hub_clone_test(Runtime &rt, Context &ctx) {
                 line += part;
             }
             hub_log("%s peers %d\n", line.c_str(), table_now == 0 ? -1 : static_cast<std::int8_t>(m.load8(table_now + kPeerCount)));
+            // Draw state: drawFlags at +4 (1 active, 4 skip draw), objListId at +0x1C0, and the PLAYER list (ObjManager +0x80030, next at +0x1C4).
+            std::string draw = "[hub] draw:";
+            for (std::uint32_t k = 0; k < 6; ++k) {
+                const std::uint32_t player = m.load32(manager + 12 + k * 4);
+                if (player == 0 || !m.contains(player, 0x500)) continue;
+                char part[64];
+                std::snprintf(part, sizeof part, " %u flags %X fade %02X 4e9 %02X", k, m.load32(player + 4), m.load8(player + 0x230), m.load8(player + 0x4E9));
+                draw += part;
+            }
+            draw += " | list 2:";
+            const std::uint32_t objects = m.load32(*region::mh_obj_manager);
+            std::uint32_t obj = objects != 0 && m.contains(objects + 0x80030, 4) ? m.load32(objects + 0x80030) : 0;
+            for (int n = 0; obj != 0 && n < 12 && m.contains(obj + 0x1C4, 4); ++n, obj = m.load32(obj + 0x1C4)) {
+                char part[16];
+                std::snprintf(part, sizeof part, " %08X", obj);
+                draw += part;
+            }
+            hub_log("%s\n", draw.c_str());
         }
         return;
     }
@@ -1757,6 +1802,7 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_lobby_model_memory_set", &on_lobby_model_memory_set);
             runtime.register_hook("mh_model_slots_copy", &on_model_slots_copy);
             runtime.register_hook("mh_player_fix_vram_end", &on_player_fix_vram_end);
+            runtime.register_hook("mh_player_draw", &on_player_draw);
             if constexpr (kHallAppearanceMapped) {
                 runtime.set_adhoc_message_handler(&on_adhoc_message);
                 runtime.register_hook("mh_lobby_peers_update", &on_lobby_peers_update);
