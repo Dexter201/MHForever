@@ -260,7 +260,8 @@ mh_equip_swap_release_slot        = "lobby_task.ovl 0x09A7E0A0 immediate 4"  # P
 mh_lobby_model_memory_set   = "lobby_task.ovl 0x09A6C7DC call" # ObjManager::setFixMemoryMap has given slots 0-3 memory
 mh_player_fix_vram_end      = "executable 0x08866BCC call"     # ObjManager::getPlayerFixVram(slot, piece) returns v1 + v0 (v1 the VRAM base + a1, a1 = slot * 0x1A800)
 mh_player_draw              = "executable 0x088DB0A0 call"     # PlayerManager::draw (a0): queues the PLAYER object list, skipping those with SKIP_DRAW
-mh_label_players_bound      = "executable 0x08835F24 immediate 6"  # the cockpit's name labels: loop over PlayerManager slots 0-3 (slti 4)
+mh_label_players_bound      = "executable 0x08835F24 immediate 22"  # the cockpit's name labels: loop over PlayerManager slots 0-3 (slti 4); 6 slots and 16 figurants
+mh_label_player             = "executable 0x088355A8 call"     # v0 the Player of label loop index s2 (PlayerManager::getPlayer, 0 past slot 5)
 mh_label_peer_index         = "executable 0x0883B498 call"     # (cockpit, pl_id): the peer index of the lobby slot's MAC, -1 skips the label
 mh_label_name_ready         = "executable 0x08835660 call"     # a label's name (s3, UTF-16) and weapon type (s7) are set, s1 the hunter
 mh_model_slots_copy         = "executable 0x08867058 call"     # ObjManager slot copy entry (a1 to, a2 from, a3 mode)

@@ -465,6 +465,11 @@ void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std:
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
     auto it = std::find_if(g_figurants.begin(), g_figurants.end(), [&](const Figurant &f) { return f.mac == source; });
     if (it == g_figurants.end()) {
+        static const std::size_t limit = [] { // research: MHF_HUB_MAX figurants at most
+            const char *v = std::getenv("MHF_HUB_MAX");
+            return v != nullptr ? static_cast<std::size_t>(std::atoi(v)) : kMaxFigurants;
+        }();
+        if (g_figurants.size() >= limit) return;
         const auto free = std::find(g_pool_used.begin(), g_pool_used.end(), false);
         if (free == g_pool_used.end() || g_figurant_entry == 0 || g_figurant_models == 0) return; // the pool is full
         *free = true;
@@ -641,7 +646,21 @@ void hub_frame(Runtime &rt, Context &ctx) {
             if (bay_player != 0 && m.contains(bay_player, 0x6A0)) {
                 f.player = bay_player;
                 show_figurant(rt, ctx, f);
-                f.settled = queue_kind == 0 ? f.settled + 1 : 0;
+                // Its model files all loaded into its memory (ObjManager resource states 3, or no file) and the queue idle.
+                const std::uint32_t objects = m.load32(*region::mh_obj_manager);
+                bool loaded = objects != 0;
+                std::string states;
+                for (std::uint32_t piece = 0; loaded && piece < kModelPieces; ++piece) {
+                    const std::uint32_t entry = kFigurantSlot * kModelPieces + piece;
+                    const std::uint16_t file = m.load16(objects + kObjResourceFiles + entry * 2);
+                    const std::uint8_t state = m.load8(objects + kObjResourceStates + entry);
+                    states += std::to_string(state);
+                    if (file != 0xFFFF && state != 3) loaded = false;
+                }
+                f.settled = queue_kind == 0 && loaded ? f.settled + 1 : 0;
+                if (frame % 30 == 0)
+                    hub_log("[hub] figurant %s loading: queue kind %u step %u, slot 5 states %s\n", mac_text(f.mac).c_str(),
+                            queue_kind, m.load32(queue + 0x420), states.c_str());
                 if (f.settled >= 30) {
                     m.store32(slots + kFigurantSlot * 4, 0);
                     g_bay_owner = -1;
@@ -692,13 +711,27 @@ void hub_frame(Runtime &rt, Context &ctx) {
 // The figurant's name label: the cockpit looks the name up in the game's peer table, where a figurant is not; the
 // lookup is given slot 1 (so the label is drawn) and the name and weapon type are then the figurant's own entry's.
 void on_label_name_ready(Runtime &rt, Context &ctx) {
-    if (!g_hall_hub || g_bay_owner < 0) return;
-    psprecomp::GuestMemory &m = rt.memory();
+    if (!g_hall_hub) return;
     const std::uint32_t player = ctx.gpr[17];
-    if (player == 0 || !m.contains(player + 0x1E6, 2) || m.load16(player + 0x1E6) != kFigurantSlot) return;
-    const std::uint32_t entry = g_figurant_entry + static_cast<std::uint32_t>(g_bay_owner) * kFigurantEntrySize;
+    const auto it = std::find_if(g_figurants.begin(), g_figurants.end(), [&](const Figurant &f) { return f.player == player; });
+    if (player == 0 || it == g_figurants.end()) return;
+    const std::uint32_t entry = figurant_entry(*it);
     ctx.gpr[19] = entry + 0x08;
-    ctx.gpr[23] = m.load8(entry + 0x88);
+    ctx.gpr[23] = rt.memory().load8(entry + 0x88);
+}
+
+// The label loop goes past the game's 6 player slots (mh_label_players_bound): index 6 on are the figurants out of the
+// slots, whose Player the loop gets here instead of getPlayer's 0.
+void on_label_player(Runtime &, Context &ctx) {
+    if (!g_hall_hub || ctx.gpr[18] < 6) return;
+    std::uint32_t k = ctx.gpr[18] - 6;
+    for (const Figurant &f : g_figurants) {
+        if (f.stage != FigurantStage::Live) continue;
+        if (k-- == 0) {
+            ctx.gpr[2] = f.player;
+            return;
+        }
+    }
 }
 
 // Clone test: the lobby fades in and shows only the hunters of slots 1-3 (SKIP_DRAW, drawFlags bit 4, stays set on others).
@@ -2165,6 +2198,7 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_label_peer_index", &on_label_peer_index);
             if (clone_test() || g_hall_hub) runtime.enable_patch("mh_label_players_bound");
             runtime.register_hook("mh_label_name_ready", &on_label_name_ready);
+            runtime.register_hook("mh_label_player", &on_label_player);
             if (g_hall_hub) {
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
