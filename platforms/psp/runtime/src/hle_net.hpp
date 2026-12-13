@@ -46,7 +46,14 @@ struct NetState {
     adhoc::Mac mac{};
     // Runtime::send_adhoc_message: waiting for the game's next datagram, which says the socket and port to use.
     std::vector<std::vector<std::uint8_t>> host_outbox;
+    int host_socket = -1;          // the socket and port of the game's last send, where host_outbox goes
+    std::uint16_t host_port = 0;
     Runtime::AdhocMessageHandler host_handler = nullptr;
+    Runtime::AdhocSendObserver send_observer = nullptr;
+    std::size_t visible_peers = 0; // Runtime::set_adhoc_visible_peers: 0 shows every player to the game
+    // Whether the game sees this player of the group: one of the first `visible_peers` to have joined.
+    [[nodiscard]] bool peer_visible(const adhoc::Mac &mac) const;
+    [[nodiscard]] std::size_t game_peer_count() const;
     std::int32_t discover_status = kDiscoverNone;
     std::uint32_t discover_params = 0;
     bool discover_stopping = false;

@@ -132,6 +132,19 @@ void PdpDelete(Runtime &rt, Context &ctx) {
     ret(ctx, s.sockets->pdp_delete(sarg(ctx, 0)));
 }
 
+// The game program's own messages (Runtime::send_adhoc_message) go out on the socket and port of the game's last send,
+// to every player; they leave on the game's next send or receive, as a hall player who stands still sends nothing.
+void flush_host_outbox(NetState &s) {
+    if (s.host_outbox.empty() || s.host_socket < 0) return;
+    for (const auto &message : s.host_outbox) {
+        for (const ad::Peer &peer : s.adhocctl->peers()) {
+            (void)s.sockets->pdp_send(s.host_socket, peer.mac, s.host_port, message.data(), static_cast<std::uint32_t>(message.size()));
+        }
+    }
+    NET_TRACE("sent %zu game program message(s) to %zu player(s)", s.host_outbox.size(), s.adhocctl->peers().size());
+    s.host_outbox.clear();
+}
+
 // sceNetAdhocPdpSend(id, destination mac, port, data, length, timeout, flag): to everyone of the group when the MAC is the
 // broadcast one.
 void PdpSend(Runtime &rt, Context &ctx) {
@@ -152,9 +165,12 @@ void PdpSend(Runtime &rt, Context &ctx) {
     std::vector<std::uint8_t> data(static_cast<std::size_t>(length));
     if (!data.empty()) rt.memory().copy_out(data_address, data);
 
+    if (s.send_observer != nullptr) s.send_observer(rt, std::span<const std::uint8_t>(data.data(), data.size()));
     std::vector<ad::Mac> targets;
     if (is_broadcast(destination)) {
-        for (const ad::Peer &peer : s.adhocctl->peers()) targets.push_back(peer.mac);
+        for (const ad::Peer &peer : s.adhocctl->peers()) {
+            if (s.peer_visible(peer.mac)) targets.push_back(peer.mac); // a hidden player hears only the game program
+        }
     } else {
         targets.push_back(destination);
     }
@@ -170,16 +186,9 @@ void PdpSend(Runtime &rt, Context &ctx) {
             return ret(ctx, result);
         }
     }
-    // The game program's own messages (Runtime::send_adhoc_message) go out on the socket and port of the game's broadcasts.
-    if (is_broadcast(destination) && !s.host_outbox.empty()) {
-        for (const auto &message : s.host_outbox) {
-            for (const ad::Peer &peer : s.adhocctl->peers()) {
-                (void)s.sockets->pdp_send(id, peer.mac, port, message.data(), static_cast<std::uint32_t>(message.size()));
-            }
-        }
-        NET_TRACE("sent %zu game program message(s) to %zu player(s)", s.host_outbox.size(), s.adhocctl->peers().size());
-        s.host_outbox.clear();
-    }
+    s.host_socket = id;
+    s.host_port = port;
+    flush_host_outbox(s);
     ret(ctx, 0);
 }
 
@@ -195,6 +204,7 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     if (mac_address == 0 || port_address == 0 || buffer_address == 0 || length_address == 0) return ret(ctx, se::kInvalidArg);
     const std::int32_t room = static_cast<std::int32_t>(rt.memory().load32(length_address));
     if (room < 0) return ret(ctx, se::kInvalidArg);
+    if (id == s.host_socket) flush_host_outbox(s);
     std::vector<std::uint8_t> buffer(std::min<std::size_t>(static_cast<std::size_t>(room), kPdpMax));
     std::uint32_t length = static_cast<std::uint32_t>(buffer.size());
     ad::Mac source{};
@@ -205,10 +215,20 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     }, "sceNetAdhocPdpRecv", id);
     s.note_datagram('r', result, length);
     if (result == 0 && net_tracing_packets()) net_trace_packet("recv", static_cast<double>(rt.now_us()) / 1e6, id, buffer.data(), length);
-    if (result == 0 && s.host_handler != nullptr && length >= Runtime::kAdhocMessageMagic.size() &&
-        std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), buffer.begin())) {
-        s.host_handler(rt, source, std::span<const std::uint8_t>(buffer.data(), length));
-        return ret(ctx, se::kWouldBlock); // the game program's message, not the game's: nothing for the game this time
+    // The game program's messages and a hidden player's datagrams are not the game's: they are all taken now (the game
+    // reads one datagram a call, and these would pile up behind its own), and the game gets the next one of its own.
+    auto not_for_the_game = [&] {
+        if (s.host_handler != nullptr && length >= Runtime::kAdhocMessageMagic.size() &&
+            std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), buffer.begin())) {
+            s.host_handler(rt, source, std::span<const std::uint8_t>(buffer.data(), length));
+            return true;
+        }
+        return !s.peer_visible(source);
+    };
+    for (int taken = 0; result == 0 && not_for_the_game(); ++taken) {
+        if (taken == 256) return ret(ctx, se::kWouldBlock);
+        length = static_cast<std::uint32_t>(buffer.size());
+        if (s.sockets->pdp_recv(id, source, port, buffer.data(), length) != 0) return ret(ctx, se::kWouldBlock);
     }
     if (result == 0) {
         write_mac(rt, mac_address, source);

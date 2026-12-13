@@ -208,11 +208,19 @@ public:
     void set_adhoc_server(std::string_view server);
     // Messages between game programs (not the game's own), on the game's datagram socket: they start with
     // kAdhocMessageMagic, which no datagram of the game does. send_adhoc_message queues one for every player of the group,
-    // sent with the game's next datagram; a received one goes to the handler and never to the game.
+    // sent on the game's next datagram send or receive (the newest 64 are kept); a received one goes to the handler and never to the game.
     using AdhocMessageHandler = void (*)(Runtime &, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message);
     static constexpr std::array<std::uint8_t, 4> kAdhocMessageMagic{'M', 'H', 'F', 'X'};
     void set_adhoc_message_handler(AdhocMessageHandler handler);
     void send_adhoc_message(std::vector<std::uint8_t> message);
+    // A hall for more players than the game has slots: the game sees only the first `count` other players of the group
+    // (their datagrams, its peer list, its broadcasts); the others are "hidden", and only the game program's messages
+    // reach them. 0: every player is shown. adhoc_peer_hidden() says whether a player of the group is one of those.
+    void set_adhoc_visible_peers(std::size_t count);
+    // Sees each datagram the game sends (before it goes out), e.g. to keep a copy of one the game sends only once.
+    using AdhocSendObserver = void (*)(Runtime &, std::span<const std::uint8_t> datagram);
+    void set_adhoc_send_observer(AdhocSendObserver observer);
+    [[nodiscard]] bool adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac);
     [[nodiscard]] std::string adhoc_server();
     [[nodiscard]] bool adhoc_server_pending();
     // Prints the PSP threads and what they wait for to stderr (debugging hangs).

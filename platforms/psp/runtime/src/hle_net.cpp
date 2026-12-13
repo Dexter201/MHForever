@@ -198,6 +198,23 @@ void AdhocctlDisconnect(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocctlDisconnect");
     ret(ctx, net(rt).adhocctl->disconnect());
 }
+} // namespace
+
+bool NetState::peer_visible(const adhoc::Mac &mac) const {
+    if (visible_peers == 0) return true;
+    const auto &peers = adhocctl->peers();
+    for (std::size_t i = 0; i < peers.size(); ++i) {
+        if (peers[i].mac == mac) return i < visible_peers;
+    }
+    return true; // not (yet) a member: left to the game, as before
+}
+
+std::size_t NetState::game_peer_count() const {
+    const std::size_t all = adhocctl->peers().size();
+    return visible_peers == 0 ? all : std::min(all, visible_peers);
+}
+
+namespace {
 void AdhocctlScan(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocctlScan");
     ret(ctx, net(rt).adhocctl->scan());
@@ -246,7 +263,7 @@ void AdhocctlGetPeerList(Runtime &rt, Context &ctx) {
     if (size_address == 0) return ret(ctx, kErrorInvalidArg);
     auto &m = rt.memory();
     const auto &peers = c.peers();
-    const std::uint32_t available = static_cast<std::uint32_t>(peers.size());
+    const std::uint32_t available = static_cast<std::uint32_t>(net(rt).game_peer_count());
     if (buffer == 0) {
         m.store32(size_address, available * kPeerInfoSize);
         return ret(ctx, 0);
@@ -408,8 +425,21 @@ std::string Runtime::adhoc_room() { return hle::net_state(*this).room; }
 
 void Runtime::set_adhoc_message_handler(AdhocMessageHandler handler) { hle::net_state(*this).host_handler = handler; }
 
+void Runtime::set_adhoc_visible_peers(std::size_t count) { hle::net_state(*this).visible_peers = count; }
+
+void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }
+
+bool Runtime::adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac) {
+    const hle::NetState &s = hle::net_state(*this);
+    const auto &peers = s.adhocctl->peers();
+    const bool member = std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; });
+    return member && !s.peer_visible(mac);
+}
+
 void Runtime::send_adhoc_message(std::vector<std::uint8_t> message) {
-    hle::net_state(*this).host_outbox.push_back(std::move(message));
+    auto &outbox = hle::net_state(*this).host_outbox;
+    if (outbox.size() >= 64) outbox.erase(outbox.begin()); // nothing sends: keep the newest
+    outbox.push_back(std::move(message));
 }
 
 void Runtime::set_adhoc_server(std::string_view server) {
