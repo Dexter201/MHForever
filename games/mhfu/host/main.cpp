@@ -789,6 +789,56 @@ void on_label_name_ready(Runtime &rt, Context &ctx) {
     ctx.gpr[23] = rt.memory().load8(entry + 0x88);
 }
 
+// The cockpit's member list (top right) has a row per peer of the game's table: the figurants get one each too. Its
+// frame is sized for the extra rows, and each is drawn by the game's own row function, its peer table pointed for the
+// call at a table whose entry 0 is the figurant's entry.
+std::uint32_t live_figurants() {
+    return static_cast<std::uint32_t>(std::count_if(g_figurants.begin(), g_figurants.end(),
+                                                    [](const Figurant &f) { return f.stage == FigurantStage::Live; }));
+}
+void on_member_rows(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt)) return;
+    ctx.gpr[6] += live_figurants();
+}
+void on_members_done(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt)) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    const std::uint32_t cockpit = ctx.gpr[19];
+    if (cockpit == 0 || (m.load32(cockpit + 0x528) & 0x2000) != 0) return; // the list is not drawn in that mode
+    const std::uint32_t table = m.load32(*region::mh_peer_table_ptr);
+    if (table == 0) return;
+    const std::uint32_t sp = ctx.gpr[29];
+    const std::int32_t x = static_cast<std::int16_t>(m.load16(sp + 0x30));
+    const std::int32_t y = static_cast<std::int16_t>(m.load16(sp + 0x32));
+    const std::uint32_t height = m.load16(sp + 0x34);
+    std::uint32_t row = ctx.gpr[18];
+    // A shown peer's row state (+0xBE, +0xBF), for the figurants' rows to look the same.
+    const std::uint8_t state_be = m.load8(table + 0x57C + 0xBE), state_bf = m.load8(table + 0x57C + 0xBF);
+    for (const Figurant &f : g_figurants) {
+        if (f.stage != FigurantStage::Live) continue;
+        const std::uint32_t entry = figurant_entry(f);
+        const std::uint32_t fake = entry - 0x57C;
+        const std::uint8_t saved_count = m.load8(fake + 0xEE3);
+        const std::uint8_t saved_be = m.load8(entry + 0xBE), saved_bf = m.load8(entry + 0xBF);
+        m.store8(fake + 0xEE3, 0);
+        m.store8(entry + 0xBE, state_be);
+        m.store8(entry + 0xBF, state_bf);
+        m.store32(*region::mh_peer_table_ptr, fake);
+        Context call = ctx;
+        call.gpr[4] = cockpit;
+        call.gpr[5] = static_cast<std::uint32_t>(x);
+        call.gpr[6] = static_cast<std::uint32_t>(static_cast<std::int32_t>(y + height * row));
+        call.gpr[7] = 0;
+        call.gpr[8] = 0;
+        rt.call(call, *region::mh_member_list_row);
+        m.store32(*region::mh_peer_table_ptr, table);
+        m.store8(fake + 0xEE3, saved_count);
+        m.store8(entry + 0xBE, saved_be);
+        m.store8(entry + 0xBF, saved_bf);
+        ++row;
+    }
+}
+
 // The label loop goes past the game's 6 player slots (mh_label_players_bound): index 6 on are the figurants out of the
 // slots, whose Player the loop gets here instead of getPlayer's 0.
 void on_label_player(Runtime &rt, Context &ctx) {
@@ -2271,6 +2321,8 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_players_modified", &on_players_modified);
             runtime.register_hook("mh_players_hair_moved", &on_players_hair_moved);
             runtime.register_hook("mh_players_deleting", &on_players_deleting);
+            runtime.register_hook("mh_label_member_rows", &on_member_rows);
+            runtime.register_hook("mh_label_members_done", &on_members_done);
             if (g_hall_hub) {
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
