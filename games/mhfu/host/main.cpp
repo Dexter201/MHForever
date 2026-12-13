@@ -334,6 +334,11 @@ std::uint32_t clone_slot() {
     return slot;
 }
 std::uint32_t g_clone_block = 0;
+// Each player slot also has 0x1A800 bytes of VRAM (ObjManager::getPlayerFixVram: base + slot * 0x1A800), which the lobby
+// sets up for slots 0-3 only: slot 4's would be the hall's other models, whose display lists then break. Slots 4 and 5
+// get theirs in main memory instead, which the GE draws from as well.
+constexpr std::uint32_t kPlayerFixVramSize = 0x1A800;
+std::uint32_t g_extra_fix_vram = 0; // slots 4 and 5, kPlayerFixVramSize each
 bool clone_test() {
     static const bool on = std::getenv("MHF_HALL_CLONE_TEST") != nullptr;
     return on;
@@ -386,6 +391,13 @@ void on_lobby_model_memory_set(Runtime &rt, Context &) {
     }
 }
 
+// Before getPlayerFixVram returns v1 + v0 (in the jr's delay slot): a1 is slot * 0x1A800, v1 the lobby's VRAM base + a1.
+void on_player_fix_vram_end(Runtime &, Context &ctx) {
+    const std::uint32_t slot_offset = ctx.gpr[5];
+    if (g_extra_fix_vram == 0 || slot_offset < 4 * kPlayerFixVramSize) return;
+    ctx.gpr[3] = g_extra_fix_vram + (slot_offset - 4 * kPlayerFixVramSize);
+}
+
 // The staging slot's memory comes from the user partition, before the game starts and takes what is free: the game's
 // file loader leaves a buffer below 0x08800000 empty (the swap then found no weapon and crashed).
 void reserve_staging_block(Runtime &rt) {
@@ -393,6 +405,8 @@ void reserve_staging_block(Runtime &rt) {
     if (const auto block = rt.allocate_user_block("hall equipment staging slot", kStagingBlockSize)) g_staging_block = *block;
     std::fprintf(stderr, "[hall-equipment] staging slot memory at 0x%08X (user partition had 0x%X free)\n", g_staging_block,
                  free_before);
+    if (const auto block = rt.allocate_user_block("player slots 4-5 fixed VRAM", 2 * kPlayerFixVramSize)) g_extra_fix_vram = *block;
+    std::fprintf(stderr, "[hall-equipment] slots 4-5 VRAM part at 0x%08X\n", g_extra_fix_vram);
     if (clone_test() && clone_slot() == 5) {
         if (const auto block = rt.allocate_user_block("hub research clone slot", kStagingBlockSize)) g_clone_block = *block;
         std::fprintf(stderr, "[hub] clone slot 5 memory at 0x%08X (0x%X free after)\n", g_clone_block, rt.user_free());
@@ -507,6 +521,22 @@ void hub_clone_test(Runtime &rt, Context &ctx) {
     }
     if (done) {
         ++frames;
+        // The clone gets no position from the network: it follows slot 1's hunter, 80 units to its side.
+        if (m.contains(manager + 12, 24)) {
+            const std::uint32_t source = m.load32(manager + 12 + 4);
+            const std::uint32_t clone = m.load32(manager + 12 + clone_slot() * 4);
+            if (source != 0 && clone != 0 && m.contains(source + 0x40, 12) && m.contains(clone + 0x40, 12)) {
+                float x;
+                const std::uint32_t xs = m.load32(source + 0x40);
+                std::memcpy(&x, &xs, 4);
+                x += 80.0f;
+                std::uint32_t moved;
+                std::memcpy(&moved, &x, 4);
+                m.store32(clone + 0x40, moved);
+                m.store32(clone + 0x44, m.load32(source + 0x44));
+                m.store32(clone + 0x48, m.load32(source + 0x48));
+            }
+        }
         // The lobby's queue: 8 entries of 0x84 bytes {u32 kind, u32 slot, ...}, the head one in progress, its step at +0x420.
         if (queue_now != 0 && frames <= 900 && frames % 5 == 0) {
             static std::uint32_t last[3] = {~0u, ~0u, ~0u};
@@ -519,8 +549,18 @@ void hub_clone_test(Runtime &rt, Context &ctx) {
         if (frames % 150 == 0 && m.contains(manager + 12, 24)) {
             std::string line = "[hub] players:";
             for (std::uint32_t k = 0; k < 6; ++k) {
-                char part[24];
-                std::snprintf(part, sizeof part, " %u=%08X", k, m.load32(manager + 12 + k * 4));
+                const std::uint32_t player = m.load32(manager + 12 + k * 4);
+                char part[72];
+                if (player != 0 && m.contains(player + 0x40, 12)) {
+                    float x, y, z;
+                    const std::uint32_t xs = m.load32(player + 0x40), ys = m.load32(player + 0x44), zs = m.load32(player + 0x48);
+                    std::memcpy(&x, &xs, 4);
+                    std::memcpy(&y, &ys, 4);
+                    std::memcpy(&z, &zs, 4);
+                    std::snprintf(part, sizeof part, " %u=%08X(%.0f,%.0f,%.0f)", k, player, x, y, z);
+                } else {
+                    std::snprintf(part, sizeof part, " %u=%08X", k, player);
+                }
                 line += part;
             }
             hub_log("%s peers %d\n", line.c_str(), table_now == 0 ? -1 : static_cast<std::int8_t>(m.load8(table_now + kPeerCount)));
@@ -1716,6 +1756,7 @@ int main(int argc, char **argv) {
             reserve_staging_block(runtime);
             runtime.register_hook("mh_lobby_model_memory_set", &on_lobby_model_memory_set);
             runtime.register_hook("mh_model_slots_copy", &on_model_slots_copy);
+            runtime.register_hook("mh_player_fix_vram_end", &on_player_fix_vram_end);
             if constexpr (kHallAppearanceMapped) {
                 runtime.set_adhoc_message_handler(&on_adhoc_message);
                 runtime.register_hook("mh_lobby_peers_update", &on_lobby_peers_update);
