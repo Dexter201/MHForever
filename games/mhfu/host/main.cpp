@@ -394,6 +394,20 @@ void on_lobby_model_memory_set(Runtime &rt, Context &) {
 // Before getPlayerFixVram returns v1 + v0 (in the jr's delay slot): a1 is slot * 0x1A800, v1 the lobby's VRAM base + a1.
 void hub_log(const char *format, ...);
 
+// The remote hunter the clone copies: MHF_HALL_CLONE_SOURCE, slot 1 by default.
+std::uint32_t clone_source_slot() {
+    static const std::uint32_t slot = [] {
+        const char *v = std::getenv("MHF_HALL_CLONE_SOURCE");
+        return v != nullptr && *v >= '1' && *v <= '3' ? static_cast<std::uint32_t>(*v - '0') : 1u;
+    }();
+    return slot;
+}
+
+// The cockpit's name label finds a hunter's name from its slot's MAC (4 lobby slots): the clone takes its source's.
+void on_label_peer_index(Runtime &, Context &ctx) {
+    if (clone_test() && ctx.gpr[5] == clone_slot()) ctx.gpr[5] = clone_source_slot();
+}
+
 // Clone test: the lobby fades in and shows only the hunters of slots 1-3 (SKIP_DRAW, drawFlags bit 4, stays set on others).
 // Right before PlayerManager::draw queues the player list, the clone is shown at full fade.
 void on_player_draw(Runtime &rt, Context &) {
@@ -406,10 +420,7 @@ void on_player_draw(Runtime &rt, Context &) {
     // A remote hunter's network state is the block at +0x650: target position (+0x650/+0x658), velocity (+0x660/+0x668),
     // a counter (+0x670) and a state (+0x684: 1 standing, 2 moving). The clone gets the source hunter's block, its target
     // 80 units aside (MHF_HALL_CLONE_SOURCE, slot 1 by default), and the game moves and animates it like a remote hunter.
-    static const std::uint32_t source_slot = [] {
-        const char *v = std::getenv("MHF_HALL_CLONE_SOURCE");
-        return v != nullptr && *v >= '1' && *v <= '3' ? static_cast<std::uint32_t>(*v - '0') : 1u;
-    }();
+    const std::uint32_t source_slot = clone_source_slot();
     const std::uint32_t source = m.load32(manager + 12 + source_slot * 4);
     if (source != 0 && m.contains(source, 0x6A0)) {
         for (std::uint32_t b = 0x650; b < 0x690; b += 4) m.store32(clone + b, m.load32(source + b));
@@ -1835,6 +1846,8 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_model_slots_copy", &on_model_slots_copy);
             runtime.register_hook("mh_player_fix_vram_end", &on_player_fix_vram_end);
             runtime.register_hook("mh_player_draw", &on_player_draw);
+            runtime.register_hook("mh_label_peer_index", &on_label_peer_index);
+            if (clone_test()) runtime.enable_patch("mh_label_players_bound");
             if constexpr (kHallAppearanceMapped) {
                 runtime.set_adhoc_message_handler(&on_adhoc_message);
                 runtime.register_hook("mh_lobby_peers_update", &on_lobby_peers_update);
