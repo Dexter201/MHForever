@@ -163,6 +163,16 @@ std::uint32_t Adhocctl::scan() {
     return 0;
 }
 
+void Adhocctl::heard_from(const Mac &mac) {
+    for (Peer &p : peers_) {
+        if (p.mac == mac) p.unsure = false;
+    }
+}
+
+void Adhocctl::drop_peer(const Mac &mac) {
+    peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [&](const Peer &p) { return p.mac == mac; }), peers_.end());
+}
+
 std::vector<Notification> Adhocctl::poll() {
     std::vector<Notification> out;
     out.swap(pending_);
@@ -213,9 +223,17 @@ std::vector<Notification> Adhocctl::poll() {
                 out.push_back({kEventConnect, 0});
             }
             break;
-        case LinkEvent::Kind::Disconnect:
-            peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [&](const Peer &p) { return p.id == e.id; }), peers_.end());
+        case LinkEvent::Kind::Disconnect: {
+            // The server names the player that left by its IP address. When several players have it (one router, one
+            // PC), which one left is not known: they all stay, unsure, until each is heard again or dropped.
+            const auto same = std::count_if(peers_.begin(), peers_.end(), [&](const Peer &p) { return p.id == e.id; });
+            if (same <= 1) {
+                peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [&](const Peer &p) { return p.id == e.id; }), peers_.end());
+            } else {
+                for (Peer &p : peers_) p.unsure = p.unsure || p.id == e.id;
+            }
             break;
+        }
         case LinkEvent::Kind::Chat: break;
         case LinkEvent::Kind::Error:
             discard_scan_ = false;

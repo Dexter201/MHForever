@@ -74,6 +74,10 @@ struct NetState {
     void hub_update(std::uint64_t now_us);
     // A seniority message: taken here, never given to the game nor to the game program.
     bool hub_take(const adhoc::Mac &source, const std::uint8_t *data, std::uint32_t length, std::uint64_t now_us);
+    // The players the server's word left unsure (adhoc::Peer::unsure), since when: dropped after kUnsureFor without a
+    // datagram. prune_unsure() runs with the game's peer list calls and the game program's message pump.
+    std::map<adhoc::Mac, std::uint64_t> unsure_since;
+    void prune_unsure(std::uint64_t now_us);
     std::int32_t discover_status = kDiscoverNone;
     std::uint32_t discover_params = 0;
     bool discover_stopping = false;

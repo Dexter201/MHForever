@@ -141,6 +141,18 @@ int main() {
         MHF_CHECK(c.poll().empty());
         MHF_CHECK(c.peers().size() == 1 && c.peers()[0].nickname == "Rathian II");
 
+        // Players with one address (one router, one PC): the server's word that a player of it left leaves them all
+        // unsure; one heard again is sure, one dropped is gone.
+        auto &third = link.say(LinkEvent::Kind::Connect);
+        third.mac = mac(3);
+        third.id = 11;
+        link.say(LinkEvent::Kind::Disconnect).id = 11;
+        MHF_CHECK(c.poll().empty());
+        MHF_CHECK(c.peers().size() == 2 && c.peers()[0].unsure && c.peers()[1].unsure);
+        c.heard_from(mac(2));
+        c.drop_peer(mac(3));
+        MHF_CHECK(c.peers().size() == 1 && c.peers()[0].mac == mac(2) && !c.peers()[0].unsure);
+
         // Leaving: the handlers hear DISCONNECT on the next poll, and the group is empty.
         MHF_CHECK(c.disconnect() == 0);
         MHF_CHECK(link.disconnects == 1 && c.state() == State::Disconnected && c.peers().empty());

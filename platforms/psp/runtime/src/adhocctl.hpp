@@ -83,7 +83,10 @@ enum Event : std::int32_t { kEventError = 0, kEventConnect = 1, kEventDisconnect
 struct Peer {
     Mac mac{};
     std::string nickname;
-    std::uint32_t id{};
+    std::uint32_t id{}; // the server's: the player's IP address, which players behind one router or on one PC share
+    // The server said that a player of this id left, and several have it: this one may be gone, or still here.
+    // heard_from() clears it; drop_peer() removes the player.
+    bool unsure = false;
 };
 
 struct ScanGroup {
@@ -128,6 +131,10 @@ public:
 
     [[nodiscard]] State state() const noexcept { return state_; }
     [[nodiscard]] const std::vector<Peer> &peers() const noexcept { return peers_; }
+    // A datagram came from this player: it is still here.
+    void heard_from(const Mac &mac);
+    // A player the server's word left unsure, gone for good (it said nothing for a while).
+    void drop_peer(const Mac &mac);
     [[nodiscard]] const std::vector<ScanGroup> &groups() const noexcept { return groups_; }
     [[nodiscard]] const Mac &leader() const noexcept { return leader_; }
     [[nodiscard]] bool online() const { return link_ != nullptr && link_->online(); }

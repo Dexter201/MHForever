@@ -153,6 +153,7 @@ void flush_host_outbox(NetState &s) {
 // Runtime::pump_adhoc_messages: the game program's messages also come and go while the game itself neither sends nor
 // receives, which it does when it sees no other player. Only then: every datagram is the game program's or a hidden one.
 void pump_host_messages(Runtime &rt, NetState &s) {
+    s.prune_unsure(rt.now_us());
     s.hub_update(rt.now_us());
     if (s.host_socket < 0 || s.sockets == nullptr || s.game_peer_count() != 0) return;
     flush_host_outbox(s);
@@ -162,6 +163,7 @@ void pump_host_messages(Runtime &rt, NetState &s) {
         std::uint16_t port = 0;
         std::uint32_t length = static_cast<std::uint32_t>(buffer.size());
         if (s.sockets->pdp_recv(s.host_socket, source, port, buffer.data(), length) != 0) return;
+        s.adhocctl->heard_from(source);
         if (s.hub_take(source, buffer.data(), length, rt.now_us())) continue;
         if (s.host_handler != nullptr && length >= Runtime::kAdhocMessageMagic.size() &&
             std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), buffer.begin())) {
@@ -243,6 +245,7 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     // The game program's messages and a hidden player's datagrams are not the game's: they are all taken now (the game
     // reads one datagram a call, and these would pile up behind its own), and the game gets the next one of its own.
     auto not_for_the_game = [&] {
+        s.adhocctl->heard_from(source);
         if (s.hub_take(source, buffer.data(), length, rt.now_us())) return true;
         if (s.host_handler != nullptr && length >= Runtime::kAdhocMessageMagic.size() &&
             std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), buffer.begin())) {

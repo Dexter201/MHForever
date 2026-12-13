@@ -234,6 +234,28 @@ bool NetState::hub_take(const adhoc::Mac &source, const std::uint8_t *data, std:
     return true;
 }
 
+void NetState::prune_unsure(std::uint64_t now_us) {
+    constexpr std::uint64_t kUnsureFor = 4'000'000;
+    if (adhocctl == nullptr) return;
+    std::vector<adhoc::Mac> gone;
+    for (const adhoc::Peer &p : adhocctl->peers()) {
+        if (!p.unsure) continue;
+        const auto [it, fresh] = unsure_since.try_emplace(p.mac, now_us);
+        if (!fresh && now_us - it->second >= kUnsureFor) gone.push_back(p.mac);
+    }
+    for (auto it = unsure_since.begin(); it != unsure_since.end();) {
+        const auto &peers = adhocctl->peers();
+        const bool still = std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == it->first && p.unsure; });
+        it = still ? std::next(it) : unsure_since.erase(it);
+    }
+    for (const adhoc::Mac &m : gone) {
+        adhocctl->drop_peer(m);
+        unsure_since.erase(m);
+        std::fprintf(stderr, "[adhoc] %s left (it said nothing since the server said a player of its address left)\n",
+                     hub_mac_text(m).c_str());
+    }
+}
+
 void NetState::hub_update(std::uint64_t now_us) {
     if (visible_peers == 0 || adhocctl == nullptr) return;
     if (adhocctl->state() != adhoc::State::Connected) {
@@ -351,6 +373,7 @@ void AdhocctlGetPeerList(Runtime &rt, Context &ctx) {
     if (!c.initialized()) return ret(ctx, kErrorAdhocctlNotInitialized);
     const std::uint32_t size_address = arg(ctx, 0), buffer = arg(ctx, 1);
     NET_TRACE("sceNetAdhocctlGetPeerList(%08X, %08X): %zu peer(s)", size_address, buffer, c.peers().size());
+    net(rt).prune_unsure(rt.now_us());
     net(rt).hub_update(rt.now_us());
     if (size_address == 0) return ret(ctx, kErrorInvalidArg);
     auto &m = rt.memory();
