@@ -461,7 +461,23 @@ std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size) {
     return message;
 }
 
+// The figurants live in the hall (lobby_task). Once another overlay is where it was (a quest: game_task), their Players
+// and the lobby's queue are gone with it: the figurants are forgotten, and nothing of theirs is touched any more (the
+// hooks below run in the executable, in quests too; seen on socom.cc: 4 of 5 games crashed as the quest started).
+bool hub_in_lobby(Runtime &rt) {
+    const mhf::psp::Program *overlay = rt.active_overlay_at(*region::mh_lobby_player_queue_ptr);
+    const bool in_lobby = overlay != nullptr && std::string_view(overlay->name).ends_with("_ovl_lobby_task");
+    if (!in_lobby && !g_figurants.empty()) {
+        hub_log("[hub] the hall is gone: %zu figurant(s) forgotten\n", g_figurants.size());
+        g_figurants.clear();
+        g_pool_used.fill(false);
+        g_bay_owner = -1;
+    }
+    return in_lobby;
+}
+
 void on_hub_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message) {
+    if (!hub_in_lobby(rt)) return; // in a quest: figurants are only for the hall
     if (!rt.adhoc_peer_hidden(source)) return; // a player the game shows: the game has its own data
     auto it = std::find_if(g_figurants.begin(), g_figurants.end(), [&](const Figurant &f) { return f.mac == source; });
     if (it == g_figurants.end()) {
@@ -571,21 +587,6 @@ void show_figurant(Runtime &rt, Context &ctx, Figurant &f) {
         rt.call(call, *region::mh_lobby_remote_moved);
         f.fresh_position = false;
     }
-}
-
-// The figurants live in the hall (lobby_task). Once another overlay is where it was (a quest: game_task), their Players
-// and the lobby's queue are gone with it: the figurants are forgotten, and nothing of theirs is touched any more (the
-// hooks below run in the executable, in quests too; seen on socom.cc: 4 of 5 games crashed as the quest started).
-bool hub_in_lobby(Runtime &rt) {
-    const mhf::psp::Program *overlay = rt.active_overlay_at(*region::mh_lobby_player_queue_ptr);
-    const bool in_lobby = overlay != nullptr && std::string_view(overlay->name).ends_with("_ovl_lobby_task");
-    if (!in_lobby && !g_figurants.empty()) {
-        hub_log("[hub] the hall is gone: %zu figurant(s) forgotten\n", g_figurants.size());
-        g_figurants.clear();
-        g_pool_used.fill(false);
-        g_bay_owner = -1;
-    }
-    return in_lobby;
 }
 
 // Each frame (PlayerManager::draw) while the lobby exists.
