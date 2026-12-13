@@ -708,6 +708,31 @@ void hub_frame(Runtime &rt, Context &ctx) {
     }
 }
 
+// PlayerManager::player_mk and yure_move go over the 6 player slots only: figurants out of the slots get the same calls
+// (Player::player_modify, which places and poses the model, and the hair's move) right after.
+void on_players_modified(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    for (const Figurant &f : g_figurants) {
+        if (f.stage != FigurantStage::Live || f.player == 0 || (m.load32(f.player + 4) & 1) == 0) continue;
+        Context call = ctx;
+        call.gpr[4] = f.player;
+        rt.call(call, *region::mh_player_modify);
+    }
+}
+void on_players_hair_moved(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    for (const Figurant &f : g_figurants) {
+        if (f.stage != FigurantStage::Live || f.player == 0) continue;
+        const std::uint32_t flags = m.load32(f.player + 4);
+        if ((flags & 3) != 3 || (m.load32(f.player + 0x410) & 0x200) == 0) continue;
+        Context call = ctx;
+        call.gpr[4] = f.player;
+        rt.call(call, *region::mh_player_move_hair);
+    }
+}
+
 // The figurant's name label: the cockpit looks the name up in the game's peer table, where a figurant is not; the
 // lookup is given slot 1 (so the label is drawn) and the name and weapon type are then the figurant's own entry's.
 void on_label_name_ready(Runtime &rt, Context &ctx) {
@@ -2199,6 +2224,8 @@ int main(int argc, char **argv) {
             if (clone_test() || g_hall_hub) runtime.enable_patch("mh_label_players_bound");
             runtime.register_hook("mh_label_name_ready", &on_label_name_ready);
             runtime.register_hook("mh_label_player", &on_label_player);
+            runtime.register_hook("mh_players_modified", &on_players_modified);
+            runtime.register_hook("mh_players_hair_moved", &on_players_hair_moved);
             if (g_hall_hub) {
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
