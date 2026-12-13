@@ -206,15 +206,98 @@ bool NetState::peer_visible(const adhoc::Mac &mac) const {
     if (std::none_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; })) {
         return true; // not (yet) a member: left to the game, as before
     }
-    // Every player must make the same choice, or two players would each show the other to the game on one side only and
-    // the game's own hall handshake between them would fail: the group's players (this one included) sorted by MAC, in
-    // groups of visible_peers + 1; the game sees the players of this one's group.
-    std::vector<adhoc::Mac> all{this->mac};
-    for (const adhoc::Peer &p : peers) all.push_back(p.mac);
-    std::sort(all.begin(), all.end());
-    const std::size_t size = visible_peers + 1;
-    const auto rank = [&](const adhoc::Mac &m) { return static_cast<std::size_t>(std::find(all.begin(), all.end(), m) - all.begin()); };
-    return rank(mac) / size == rank(this->mac) / size;
+    return std::find(hub_shown.begin(), hub_shown.end(), mac) != hub_shown.end();
+}
+
+namespace {
+constexpr std::uint8_t kHubSeniority = 'S';
+constexpr std::uint64_t kHubSayEvery = 500'000, kHubSettleAfter = 2'000'000, kHubSettleAtLatest = 6'000'000;
+
+std::string hub_mac_text(const adhoc::Mac &m) {
+    char b[18];
+    std::snprintf(b, sizeof b, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+    return b;
+}
+} // namespace
+
+bool NetState::hub_take(const adhoc::Mac &source, const std::uint8_t *data, std::uint32_t length, std::uint64_t now_us) {
+    if (length < 13 || !std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), data) ||
+        data[4] != kHubSeniority) {
+        return false;
+    }
+    std::uint32_t seniority_ms = 0;
+    std::memcpy(&seniority_ms, data + 8, 4);
+    const std::uint64_t said = static_cast<std::uint64_t>(seniority_ms) * 1000u;
+    auto [it, fresh] = hub_peers.try_emplace(source);
+    if (fresh) it->second.joined_us = now_us > said ? now_us - said : 0; // the first word counts: it stays put
+    it->second.settled = data[12] != 0;
+    return true;
+}
+
+void NetState::hub_update(std::uint64_t now_us) {
+    if (visible_peers == 0 || adhocctl == nullptr) return;
+    if (adhocctl->state() != adhoc::State::Connected) {
+        hub_peers.clear();
+        hub_shown.clear();
+        hub_joined_us = hub_last_said_us = 0;
+        hub_settled = false;
+        return;
+    }
+    if (hub_joined_us == 0) {
+        hub_joined_us = now_us;
+        hub_settled = false;
+    }
+    const auto &peers = adhocctl->peers();
+    const auto member = [&](const adhoc::Mac &m) {
+        return std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == m; });
+    };
+    for (auto it = hub_peers.begin(); it != hub_peers.end();) it = member(it->first) ? std::next(it) : hub_peers.erase(it);
+    if (!hub_settled) {
+        const bool heard_all =
+            std::all_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return hub_peers.contains(p.mac); });
+        const std::uint64_t in_group = now_us - hub_joined_us;
+        hub_settled = (heard_all && in_group >= kHubSettleAfter) || in_group >= kHubSettleAtLatest;
+    }
+    if (now_us - hub_last_said_us >= kHubSayEvery) {
+        hub_last_said_us = now_us;
+        std::vector<std::uint8_t> m(13, 0);
+        std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
+        m[4] = kHubSeniority;
+        m[5] = 1;
+        const auto seniority_ms = static_cast<std::uint32_t>((now_us - hub_joined_us) / 1000u);
+        std::memcpy(m.data() + 8, &seniority_ms, 4);
+        m[12] = hub_settled ? 1 : 0;
+        if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
+        host_outbox.push_back(std::move(m));
+    }
+    // The ranking: this player and the settled players it heard, oldest first; the game sees the others of its group.
+    std::vector<std::pair<std::uint64_t, adhoc::Mac>> ranked;
+    std::vector<adhoc::Mac> shown;
+    if (hub_settled) {
+        ranked.emplace_back(hub_joined_us, mac);
+        for (const auto &[m, p] : hub_peers) {
+            if (p.settled) ranked.emplace_back(p.joined_us, m);
+        }
+        std::sort(ranked.begin(), ranked.end());
+        const std::size_t size = visible_peers + 1;
+        std::size_t self = 0;
+        while (ranked[self].second != mac) ++self;
+        for (std::size_t i = self / size * size; i < ranked.size() && i < (self / size + 1) * size; ++i) {
+            if (i != self) shown.push_back(ranked[i].second);
+        }
+    }
+    hub_shown = shown;
+    std::string line = "me " + hub_mac_text(mac) + (hub_settled ? "" : " (settling)") + ", server list (" +
+                       std::to_string(peers.size()) + "):";
+    for (const adhoc::Peer &p : peers) line += " " + hub_mac_text(p.mac).substr(12);
+    line += "; oldest first:";
+    for (const auto &entry : ranked) line += " " + hub_mac_text(entry.second).substr(12);
+    line += "; shown to the game:";
+    for (const adhoc::Mac &m : shown) line += " " + hub_mac_text(m).substr(12);
+    if (line != hub_last_log) {
+        hub_last_log = line;
+        std::fprintf(stderr, "[hub-net] %s\n", line.c_str());
+    }
 }
 
 std::size_t NetState::game_peer_count() const {
@@ -268,6 +351,7 @@ void AdhocctlGetPeerList(Runtime &rt, Context &ctx) {
     if (!c.initialized()) return ret(ctx, kErrorAdhocctlNotInitialized);
     const std::uint32_t size_address = arg(ctx, 0), buffer = arg(ctx, 1);
     NET_TRACE("sceNetAdhocctlGetPeerList(%08X, %08X): %zu peer(s)", size_address, buffer, c.peers().size());
+    net(rt).hub_update(rt.now_us());
     if (size_address == 0) return ret(ctx, kErrorInvalidArg);
     auto &m = rt.memory();
     std::vector<ad::Peer> peers;

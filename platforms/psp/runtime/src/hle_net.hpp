@@ -13,7 +13,10 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace mhf::psp::hle {
 
@@ -51,9 +54,26 @@ struct NetState {
     Runtime::AdhocMessageHandler host_handler = nullptr;
     Runtime::AdhocSendObserver send_observer = nullptr;
     std::size_t visible_peers = 0; // Runtime::set_adhoc_visible_peers: 0 shows every player to the game
-    // Whether the game sees this player of the group: one of the same group of visible_peers + 1, by MAC (hle_net.cpp).
+    // Whether the game sees this player of the group: one of hub_shown, below (hle_net.cpp).
     [[nodiscard]] bool peer_visible(const adhoc::Mac &mac) const;
     [[nodiscard]] std::size_t game_peer_count() const;
+    // --hall-hub: the groups go by seniority in the group (who joined first), not by MAC, so that a newcomer never takes
+    // the place of a player the game already shows. Each player says how long it has been in the group ("MHFX" 'S'
+    // messages, every half second); hub_update() ranks the players that are settled by when they joined (then by MAC)
+    // and keeps in hub_shown the ones of this player's group of visible_peers + 1. A newcomer is settled, and shows
+    // anyone to its game, once it has heard every player of its list (or after a while), so its list is complete.
+    struct HubPeer {
+        std::uint64_t joined_us = 0; // in this runtime's clock: when the message came, less the time it said
+        bool settled = false;
+    };
+    std::map<adhoc::Mac, HubPeer> hub_peers;
+    std::uint64_t hub_joined_us = 0, hub_last_said_us = 0;
+    bool hub_settled = false;
+    std::vector<adhoc::Mac> hub_shown;
+    std::string hub_last_log;
+    void hub_update(std::uint64_t now_us);
+    // A seniority message: taken here, never given to the game nor to the game program.
+    bool hub_take(const adhoc::Mac &source, const std::uint8_t *data, std::uint32_t length, std::uint64_t now_us);
     std::int32_t discover_status = kDiscoverNone;
     std::uint32_t discover_params = 0;
     bool discover_stopping = false;

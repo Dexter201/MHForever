@@ -414,7 +414,7 @@ void on_label_peer_index(Runtime &, Context &ctx) {
 }
 
 
-// --hall-hub. The game has 3 other players' slots; the runtime shows it only the first 3 other players of the group
+// --hall-hub. The game has 3 other players' slots; the runtime shows it only the 3 others of its group of 4 (by seniority)
 // (Runtime::set_adhoc_visible_peers) and the others are hidden from it. Each game program sends its own appearance (the
 // payload of the 0xCE block the game sends once, on arrival: 'A') and position ('P') as its own messages; a hidden
 // player's are shown as a figurant: a hunter in player slot 5 (4 is the equipment staging slot) that arrives with that

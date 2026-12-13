@@ -216,7 +216,8 @@ public:
     // Sends and takes those messages now when the game sees no other player (it then neither sends nor receives).
     void pump_adhoc_messages();
     // A hall for more players than the game has slots: the game sees at most `count` other players of the group, those
-    // of its own group of count + 1 when all players are sorted by MAC, a choice every player makes alike (their
+    // of its own group of count + 1 when all players are ranked by when they joined (then by MAC), a choice every player
+    // makes alike and in which a newcomer never takes the place of a player already shown (their
     // datagrams, its peer list, its broadcasts); the others are "hidden", and only the game program's messages
     // reach them. 0: every player is shown. adhoc_peer_hidden() says whether a player of the group is one of those.
     void set_adhoc_visible_peers(std::size_t count);
