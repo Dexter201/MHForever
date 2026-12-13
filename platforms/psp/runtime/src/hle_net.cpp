@@ -231,6 +231,11 @@ bool NetState::hub_take(const adhoc::Mac &source, const std::uint8_t *data, std:
     auto [it, fresh] = hub_peers.try_emplace(source);
     if (fresh) it->second.joined_us = now_us > said ? now_us - said : 0; // the first word counts: it stays put
     it->second.settled = data[12] != 0;
+    if (length >= 20) { // the quest state (a03a005's messages stop at 13)
+        it->second.quest_flags = data[13];
+        std::copy(data + 14, data + 20, it->second.target.begin());
+        it->second.has_target = std::any_of(it->second.target.begin(), it->second.target.end(), [](std::uint8_t b) { return b != 0; });
+    }
     return true;
 }
 
@@ -282,13 +287,15 @@ void NetState::hub_update(std::uint64_t now_us) {
     }
     if (now_us - hub_last_said_us >= kHubSayEvery) {
         hub_last_said_us = now_us;
-        std::vector<std::uint8_t> m(13, 0);
+        std::vector<std::uint8_t> m(20, 0);
         std::copy(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), m.begin());
         m[4] = kHubSeniority;
         m[5] = 1;
         const auto seniority_ms = static_cast<std::uint32_t>((now_us - hub_joined_us) / 1000u);
         std::memcpy(m.data() + 8, &seniority_ms, 4);
         m[12] = hub_settled ? 1 : 0;
+        m[13] = hub_quest_flags;
+        if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
         if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
         host_outbox.push_back(std::move(m));
     }
@@ -302,10 +309,67 @@ void NetState::hub_update(std::uint64_t now_us) {
         }
         std::sort(ranked.begin(), ranked.end());
         const std::size_t size = visible_peers + 1;
-        std::size_t self = 0;
-        while (ranked[self].second != mac) ++self;
-        for (std::size_t i = self / size * size; i < ranked.size() && i < (self / size + 1) * size; ++i) {
-            if (i != self) shown.push_back(ranked[i].second);
+        // Groups of `size` by seniority, then the quest moves, in seniority order: a player that targets a host of
+        // another group goes to the host's group, taking the place of its most recent player that neither hosts nor
+        // is in a party nor targets that host (the two swap). Every player computes the same groups.
+        std::vector<std::vector<adhoc::Mac>> groups;
+        for (std::size_t i = 0; i < ranked.size(); ++i) {
+            if (i % size == 0) groups.emplace_back();
+            groups.back().push_back(ranked[i].second);
+        }
+        const auto state_of = [&](const adhoc::Mac &m, std::uint8_t &flags, const adhoc::Mac *&target) {
+            if (m == mac) {
+                flags = hub_quest_flags;
+                target = hub_has_target ? &hub_target : nullptr;
+                return;
+            }
+            const auto it = hub_peers.find(m);
+            flags = it == hub_peers.end() ? 0 : it->second.quest_flags;
+            target = it != hub_peers.end() && it->second.has_target ? &it->second.target : nullptr;
+        };
+        const auto group_of = [&](const adhoc::Mac &m) -> std::size_t {
+            for (std::size_t g = 0; g < groups.size(); ++g) {
+                if (std::find(groups[g].begin(), groups[g].end(), m) != groups[g].end()) return g;
+            }
+            return groups.size();
+        };
+        const auto targeted = [&](const adhoc::Mac &m) {
+            for (const auto &entry : ranked) {
+                std::uint8_t f = 0;
+                const adhoc::Mac *t = nullptr;
+                state_of(entry.second, f, t);
+                if (t != nullptr && *t == m) return true;
+            }
+            return false;
+        };
+        for (const auto &entry : ranked) {
+            const adhoc::Mac &r = entry.second;
+            std::uint8_t flags = 0;
+            const adhoc::Mac *target = nullptr;
+            state_of(r, flags, target);
+            if (target == nullptr || *target == r) continue;
+            const std::size_t gr = group_of(r), gh = group_of(*target);
+            if (gh == groups.size() || gr == gh) continue;
+            auto &from = groups[gr];
+            auto &to = groups[gh];
+            if (to.size() < size) {
+                from.erase(std::find(from.begin(), from.end(), r));
+                to.push_back(r);
+                continue;
+            }
+            for (std::size_t k = to.size(); k-- > 0;) {
+                const adhoc::Mac x = to[k];
+                std::uint8_t xf = 0;
+                const adhoc::Mac *xt = nullptr;
+                state_of(x, xf, xt);
+                if (x == *target || xf != 0 || (xt != nullptr && *xt == *target) || targeted(x)) continue;
+                *std::find(from.begin(), from.end(), r) = x;
+                to[k] = r;
+                break;
+            }
+        }
+        for (const adhoc::Mac &m : groups[group_of(mac)]) {
+            if (m != mac) shown.push_back(m);
         }
     }
     hub_shown = shown;
@@ -544,6 +608,13 @@ std::string Runtime::adhoc_room() { return hle::net_state(*this).room; }
 void Runtime::set_adhoc_message_handler(AdhocMessageHandler handler) { hle::net_state(*this).host_handler = handler; }
 
 void Runtime::set_adhoc_visible_peers(std::size_t count) { hle::net_state(*this).visible_peers = count; }
+
+void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target) {
+    auto &s = hle::net_state(*this);
+    s.hub_quest_flags = flags;
+    s.hub_has_target = target != nullptr;
+    if (target != nullptr) s.hub_target = *target;
+}
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }
 

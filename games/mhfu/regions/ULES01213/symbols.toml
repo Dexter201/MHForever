@@ -71,6 +71,7 @@ mh_text_manager_ptr = 0x09B22D70 # lobby_task: the text manager, whose text get 
 mh_text_get = 0x09A7B790 # (manager, id) the string of a text id
 mh_guide_colon_text = 0x09B04DE0 # u16 text id of the ":" before each action guide's text
 mh_guide_order_food_text = 0x09B05248 # u16 text id of "Order Food" (the kitchen's guide)
+mh_guide_quest_board_text = 0x09B0523E # u16 text id of "Check Quest Board" (the hall's quest board guide)
 mh_font_ptr = 0x08A631A8 # SystemFont*
 mh_font_text_width = 0x08890E48 # SystemFont: a string's width, which the guide makes its frame's ((w + 4) * 7 + 0x24)
 mh_font_print_at = 0x08891474 # SystemFont::printfUtf8(x, y, format, ...)
@@ -277,6 +278,7 @@ mh_model_slots_copy         = "executable 0x08867058 call"     # ObjManager slot
 mh_hall_seat_update         = "lobby_task.ovl 0x09AAC0A4 call" # a hunter seated at a hall table, each frame (s1 the Player)
 mh_hall_guide_stand_up      = "executable 0x08836C78 call"     # the action guide has printed Stand Up (s3 the Player, s4 the cockpit)
 mh_hall_guide_done          = "executable 0x088375A4 call"     # the action guide is drawn (s2 its frame's width)
+mh_hall_guide_text          = "executable 0x08837528 call"     # the action guide has picked its first line's text (s1)
 mh_hall_seat_buttons        = "lobby_task.ovl 0x09AAC0E0 call" # the local hunter seated: a0 its pressed buttons (Square stands up)
 mh_lobby_peers_update       = "lobby_task.ovl 0x09A6DDD0 call" # each frame in the hall: a0 the lobby, its slot MACs at +0x50 + slot * 8
 

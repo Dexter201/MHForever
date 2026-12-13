@@ -225,6 +225,11 @@ public:
     using AdhocSendObserver = void (*)(Runtime &, std::span<const std::uint8_t> datagram);
     void set_adhoc_send_observer(AdhocSendObserver observer);
     [[nodiscard]] bool adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac);
+    // --hall-hub quests: this player's quest state, said to every player of the group with its seniority. kAdhocHubHosting:
+    // it posted a quest; kAdhocHubInParty: it joined one. A target (a host's MAC, or nullptr) asks the groups to put
+    // this player in that host's group, so that the game sees the host and its quest.
+    static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2;
+    void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target);
     [[nodiscard]] std::string adhoc_server();
     [[nodiscard]] bool adhoc_server_pending();
     // Prints the PSP threads and what they wait for to stderr (debugging hangs).
