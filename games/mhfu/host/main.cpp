@@ -749,6 +749,33 @@ void on_players_hair_moved(Runtime &rt, Context &ctx) {
     }
 }
 
+// Leaving the hall, the game deletes the Players of its 6 slots only: a figurant out of the slots would stay in the
+// object list while the next scene is set up. Each is put in an empty slot and deleted by the game first.
+void on_players_deleting(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || g_figurants.empty()) return;
+    psprecomp::GuestMemory &m = rt.memory();
+    const std::uint32_t manager = ctx.gpr[4];
+    const std::uint32_t slots = manager + 12;
+    for (const Figurant &f : g_figurants) {
+        if (f.player == 0) continue;
+        bool in_slot = false;
+        for (std::uint32_t i = 0; i < 6; ++i) in_slot = in_slot || m.load32(slots + i * 4) == f.player;
+        if (in_slot) continue; // the game deletes it itself
+        std::uint32_t free_slot = 6;
+        for (std::uint32_t i = 6; i-- > 0;) if (m.load32(slots + i * 4) == 0) { free_slot = i; break; }
+        if (free_slot == 6) { hub_log("[hub] no free slot to delete figurant %s\n", mac_text(f.mac).c_str()); continue; }
+        m.store32(slots + free_slot * 4, f.player);
+        Context call = ctx;
+        call.gpr[4] = manager;
+        call.gpr[5] = free_slot;
+        rt.call(call, *region::mh_player_delete);
+        hub_log("[hub] figurant %s deleted with the hall's players\n", mac_text(f.mac).c_str());
+    }
+    g_figurants.clear();
+    g_pool_used.fill(false);
+    g_bay_owner = -1;
+}
+
 // The figurant's name label: the cockpit looks the name up in the game's peer table, where a figurant is not; the
 // lookup is given slot 1 (so the label is drawn) and the name and weapon type are then the figurant's own entry's.
 void on_label_name_ready(Runtime &rt, Context &ctx) {
@@ -2242,6 +2269,7 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_label_player", &on_label_player);
             runtime.register_hook("mh_players_modified", &on_players_modified);
             runtime.register_hook("mh_players_hair_moved", &on_players_hair_moved);
+            runtime.register_hook("mh_players_deleting", &on_players_deleting);
             if (g_hall_hub) {
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
