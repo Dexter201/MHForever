@@ -192,7 +192,7 @@ void PdpSend(Runtime &rt, Context &ctx) {
     std::vector<std::uint8_t> data(static_cast<std::size_t>(length));
     if (!data.empty()) rt.memory().copy_out(data_address, data);
 
-    if (s.send_observer != nullptr) s.send_observer(rt, std::span<const std::uint8_t>(data.data(), data.size()));
+    if (s.send_observer != nullptr) s.send_observer(rt, destination, std::span<const std::uint8_t>(data.data(), data.size()));
     std::vector<ad::Mac> targets;
     if (is_broadcast(destination)) {
         for (const ad::Peer &peer : s.adhocctl->peers()) {

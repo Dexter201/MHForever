@@ -447,12 +447,13 @@ std::int32_t g_bay_owner = -1;                             // the pool index slo
 std::vector<std::uint8_t> g_own_appearance;
 std::uint32_t figurant_entry(const Figurant &f) { return g_figurant_entry + f.index * kFigurantEntrySize; }
 
-// --hall-hub quests. The game sees only the players of this player's quest (the runtime's hub_update), and its board
-// asks those only: a host's quest is said to the whole hall ('Q' every 2 s), and at the board Triangle chooses the
-// next host whose quest the game does not see yet; that host and this player then see each other, and the board
-// shows its quest.
+// --hall-hub quests, carried by MHForever. The game sees only the players of this player's quest (the runtime's
+// hub_update), and its board asks those only: a host's quest is said to the whole hall ('Q' every 2 s), and a player
+// standing at the board says so (kAdhocHubBrowsing): the runtime then shows its game up to 3 hosts, and those hosts
+// this player, so that the board lists their quests. With more quests, Triangle shows the next 3. Joining one makes
+// its host this player's target: they see each other until the quest is over.
 constexpr std::uint8_t kMessageQuest = 'Q';
-constexpr std::uint64_t kQuestHeardFor = 6'000'000, kQuestTargetFor = 60'000'000;
+constexpr std::uint64_t kQuestHeardFor = 6'000'000;
 struct HallQuest {
     std::array<std::uint8_t, 6> host{};
     std::uint64_t last_heard_us = 0;
@@ -462,19 +463,25 @@ bool g_quest_hosting = false, g_quest_in_party = false;
 bool g_quest_has_target = false;
 std::array<std::uint8_t, 6> g_quest_target{};
 std::uint64_t g_quest_target_since_us = 0;
-std::size_t g_quest_next = 0;             // the next of g_hall_quests Triangle asks for
+std::uint8_t g_quest_page = 0;            // at the board, which 3 hosts (Triangle: the next)
+std::uint64_t g_board_seen_us = 0;        // when the board's guide was last drawn
+bool g_board_open = false;                // Square pressed at the board: its menu is open
+bool g_quest_browsing = false;
+constexpr std::uint64_t kBoardNearFor = 3'000'000, kBoardOpenFor = 300'000'000;
 
 void quest_state_changed(Runtime &rt) {
-    const std::uint8_t flags = (g_quest_hosting ? Runtime::kAdhocHubHosting : 0) | (g_quest_in_party ? Runtime::kAdhocHubInParty : 0);
-    rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr);
+    const std::uint8_t flags = (g_quest_hosting ? Runtime::kAdhocHubHosting : 0) | (g_quest_in_party ? Runtime::kAdhocHubInParty : 0) |
+                               (g_quest_browsing ? Runtime::kAdhocHubBrowsing : 0);
+    rt.set_adhoc_hub_quest(flags, g_quest_has_target ? &g_quest_target : nullptr, g_quest_page);
 }
 void quest_forget(Runtime &rt) {
-    g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
+    g_quest_hosting = g_quest_in_party = g_quest_has_target = g_quest_browsing = g_board_open = false;
+    g_quest_page = 0;
     g_hall_quests.clear();
     quest_state_changed(rt);
 }
 
-void on_game_datagram_sent(Runtime &rt, std::span<const std::uint8_t> datagram) {
+void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &destination, std::span<const std::uint8_t> datagram) {
     if (g_hall_hub && datagram.size() >= 24) {
         const std::uint8_t family = datagram[6], sub = datagram[7], version = datagram[5];
         if (family == 0x66 && sub == 0x06) { // the quest is posted
@@ -485,10 +492,17 @@ void on_game_datagram_sent(Runtime &rt, std::span<const std::uint8_t> datagram) 
             g_quest_hosting = g_quest_in_party = g_quest_has_target = false;
             quest_state_changed(rt);
             hub_log("[hub] quest cancelled\n");
-        } else if (family == 0x66 && sub == 0x03 && version == 1) { // asked to join a quest
-            g_quest_in_party = true;
+        } else if (family == 0x66 && sub == 0x03 && version == 1) { // asked to join a quest: its host's
+            // The game sends it to all; its header says whom to (bytes 14..19, as in its replies).
+            std::array<std::uint8_t, 6> host = destination;
+            if (std::all_of(host.begin(), host.end(), [](std::uint8_t b) { return b == 0xFF; })) {
+                std::copy(datagram.begin() + 14, datagram.begin() + 20, host.begin());
+            }
+            g_quest_in_party = g_quest_has_target = true;
+            g_quest_target = host;
+            g_quest_target_since_us = rt.now_us();
             quest_state_changed(rt);
-            hub_log("[hub] joined a quest\n");
+            hub_log("[hub] joined the quest of %s\n", mac_text(host).c_str());
         }
     }
     // Research (MHF_HUB_TRACE): each game message but the transport's (family 0x60), with its code and first bytes.
@@ -686,13 +700,28 @@ void hub_frame(Runtime &rt, Context &ctx) {
     if (g_quest_hosting && frame % 60 == 30) rt.send_adhoc_message(hub_message(kMessageQuest, 0));
     const std::uint64_t now = rt.now_us();
     std::erase_if(g_hall_quests, [&](const HallQuest &q) { return now - q.last_heard_us > kQuestHeardFor; });
-    if (g_quest_has_target && !g_quest_in_party) {
+    if (g_quest_has_target) { // its host no longer says its quest: it is over
         const bool heard = std::any_of(g_hall_quests.begin(), g_hall_quests.end(), [](const HallQuest &q) { return q.host == g_quest_target; });
-        if (!heard || now - g_quest_target_since_us > kQuestTargetFor) {
-            g_quest_has_target = false;
+        if (!heard && now - g_quest_target_since_us > kQuestHeardFor) {
+            g_quest_has_target = g_quest_in_party = false;
             quest_state_changed(rt);
-            hub_log("[hub] quest request dropped\n");
+            hub_log("[hub] the quest joined is no longer said: left it\n");
         }
+    }
+    // Square near the board opens its menu (the guide is gone then): the hosts stay shown while it is open.
+    constexpr std::uint32_t kSquare = 0x8000;
+    if (g_board_seen_us != 0 && now - g_board_seen_us < 300'000 && region::mh_pad_pressed &&
+        (rt.memory().load32(*region::mh_pad_pressed) & kSquare) != 0 && !g_board_open) {
+        g_board_open = true;
+        hub_log("[hub] quest board opened\n");
+    }
+    const bool browsing = !g_quest_in_party && !g_quest_hosting && g_board_seen_us != 0 &&
+                          now - g_board_seen_us < (g_board_open ? kBoardOpenFor : kBoardNearFor);
+    if (browsing != g_quest_browsing) {
+        g_quest_browsing = browsing;
+        if (!browsing) g_board_open = false;
+        quest_state_changed(rt);
+        hub_log("[hub] %s the quest board\n", browsing ? "at" : "away from");
     }
     rt.pump_adhoc_messages();
     const std::uint32_t slots = manager + 12;
@@ -1336,32 +1365,33 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
     hub_log("[hub-trace] guide text %08X (id at %s): %s\n", last, id.c_str(), text.c_str());
 }
 
-// At the quest board, the other groups' quests: their hosts, which the game does not show.
+// At the quest board: this player browses (the runtime shows it hosts), and with more quests than the board's lines,
+// a second line "Triangle : Check Quest Board" shows the next ones.
 bool g_board_guide = false;
-std::vector<std::array<std::uint8_t, 6>> other_group_quests(Runtime &rt) {
-    std::vector<std::array<std::uint8_t, 6>> hosts;
-    for (const HallQuest &q : g_hall_quests) {
-        if (rt.adhoc_peer_hidden(q.host)) hosts.push_back(q.host);
-    }
-    return hosts;
-}
 void on_board_guide(Runtime &rt, Context &ctx) {
     g_board_guide = false;
     if (!g_hall_hub || !region::mh_guide_quest_board_text || !region::mh_text_manager_ptr || !region::mh_text_get) return;
     psprecomp::GuestMemory &m = rt.memory();
     const std::uint32_t texts = m.load32(*region::mh_text_manager_ptr);
     if (texts == 0 || ctx.gpr[17] != meal_call(rt, ctx, *region::mh_text_get, texts, m.load16(*region::mh_guide_quest_board_text))) return;
-    const auto hosts = other_group_quests(rt);
-    if (hosts.empty()) return;
+    const std::uint64_t now = rt.now_us();
+    if (g_board_open && now - g_board_seen_us > 500'000) g_board_open = false; // back from the board's menu
+    g_board_seen_us = now;
+    constexpr std::uint32_t kTriangle = 0x1000, kBoardLines = 3;
+    const std::uint32_t pressed = region::mh_pad_pressed ? m.load32(*region::mh_pad_pressed) : 0;
+    if (g_quest_in_party || g_quest_hosting || g_hall_quests.size() <= kBoardLines) {
+        if (g_quest_page != 0) {
+            g_quest_page = 0;
+            quest_state_changed(rt);
+        }
+        return;
+    }
     g_board_guide = true;
-    constexpr std::uint32_t kTriangle = 0x1000;
-    if (!g_quest_in_party && region::mh_pad_pressed && (m.load32(*region::mh_pad_pressed) & kTriangle) != 0) {
-        g_quest_next %= hosts.size();
-        g_quest_target = hosts[g_quest_next++];
-        g_quest_has_target = true;
-        g_quest_target_since_us = rt.now_us();
+    if ((pressed & kTriangle) != 0) {
+        const std::size_t pages = (g_hall_quests.size() + kBoardLines - 1) / kBoardLines;
+        g_quest_page = static_cast<std::uint8_t>((g_quest_page + 1) % pages);
         quest_state_changed(rt);
-        hub_log("[hub] asks to join the group of %s\n", mac_text(g_quest_target).c_str());
+        hub_log("[hub] board page %u\n", static_cast<unsigned>(g_quest_page));
     }
 }
 

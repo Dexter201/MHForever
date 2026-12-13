@@ -68,6 +68,7 @@ struct NetState {
         std::uint8_t quest_flags = 0; // Runtime::kAdhocHubHosting, kAdhocHubInParty
         bool has_target = false;      // asks to be in that host's group
         adhoc::Mac target{};
+        std::uint8_t page = 0;        // at the board, the hosts it is shown
     };
     std::map<adhoc::Mac, HubPeer> hub_peers;
     std::uint64_t hub_joined_us = 0, hub_last_said_us = 0;
@@ -76,6 +77,7 @@ struct NetState {
     std::uint8_t hub_quest_flags = 0; // this player's, Runtime::set_adhoc_hub_quest
     bool hub_has_target = false;
     adhoc::Mac hub_target{};
+    std::uint8_t hub_page = 0;
     std::string hub_last_log;
     void hub_update(std::uint64_t now_us);
     // A seniority message: taken here, never given to the game nor to the game program.

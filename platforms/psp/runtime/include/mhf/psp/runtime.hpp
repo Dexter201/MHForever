@@ -222,14 +222,16 @@ public:
     // reach them. 0: every player is shown. adhoc_peer_hidden() says whether a player of the group is one of those.
     void set_adhoc_visible_peers(std::size_t count);
     // Sees each datagram the game sends (before it goes out), e.g. to keep a copy of one the game sends only once.
-    using AdhocSendObserver = void (*)(Runtime &, std::span<const std::uint8_t> datagram);
+    // Each datagram the game sends, with the player it goes to (ff:ff:ff:ff:ff:ff for all), before it leaves.
+    using AdhocSendObserver = void (*)(Runtime &, const std::array<std::uint8_t, 6> &destination, std::span<const std::uint8_t> datagram);
     void set_adhoc_send_observer(AdhocSendObserver observer);
     [[nodiscard]] bool adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac);
-    // --hall-hub quests: this player's quest state, said to every player of the group with its seniority. kAdhocHubHosting:
-    // it posted a quest; kAdhocHubInParty: it joined one. A target (a host's MAC, or nullptr) asks the groups to put
-    // this player in that host's group, so that the game sees the host and its quest.
-    static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2;
-    void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target);
+    // --hall-hub quests: this player's quest state, said to every player of the hall with its seniority. kAdhocHubHosting:
+    // it posted a quest; kAdhocHubInParty: it joined one, its target (a host's MAC, or nullptr) the host;
+    // kAdhocHubBrowsing: it stands at the quest board, and the game is shown up to 3 hosts from page * 3 on, so that the
+    // board lists their quests.
+    static constexpr std::uint8_t kAdhocHubHosting = 1, kAdhocHubInParty = 2, kAdhocHubBrowsing = 4;
+    void set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint8_t, 6> *target, std::uint8_t page = 0);
     [[nodiscard]] std::string adhoc_server();
     [[nodiscard]] bool adhoc_server_pending();
     // Prints the PSP threads and what they wait for to stderr (debugging hangs).
