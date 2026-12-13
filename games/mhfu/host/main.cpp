@@ -514,6 +514,7 @@ void hub_frame(Runtime &rt, Context &ctx) {
         std::copy(g_own_appearance.begin(), g_own_appearance.end(), a.begin() + 8);
         rt.send_adhoc_message(std::move(a));
     }
+    rt.pump_adhoc_messages();
     if (!g_figurant) return;
     Figurant &f = *g_figurant;
     const std::uint32_t player = m.load32(manager + 12 + kFigurantSlot * 4);

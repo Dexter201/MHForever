@@ -203,15 +203,23 @@ void AdhocctlDisconnect(Runtime &rt, Context &ctx) {
 bool NetState::peer_visible(const adhoc::Mac &mac) const {
     if (visible_peers == 0) return true;
     const auto &peers = adhocctl->peers();
-    for (std::size_t i = 0; i < peers.size(); ++i) {
-        if (peers[i].mac == mac) return i < visible_peers;
+    if (std::none_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; })) {
+        return true; // not (yet) a member: left to the game, as before
     }
-    return true; // not (yet) a member: left to the game, as before
+    // Every player must make the same choice, or two players would each show the other to the game on one side only and
+    // the game's own hall handshake between them would fail: the group's players (this one included) sorted by MAC, in
+    // groups of visible_peers + 1; the game sees the players of this one's group.
+    std::vector<adhoc::Mac> all{this->mac};
+    for (const adhoc::Peer &p : peers) all.push_back(p.mac);
+    std::sort(all.begin(), all.end());
+    const std::size_t size = visible_peers + 1;
+    const auto rank = [&](const adhoc::Mac &m) { return static_cast<std::size_t>(std::find(all.begin(), all.end(), m) - all.begin()); };
+    return rank(mac) / size == rank(this->mac) / size;
 }
 
 std::size_t NetState::game_peer_count() const {
-    const std::size_t all = adhocctl->peers().size();
-    return visible_peers == 0 ? all : std::min(all, visible_peers);
+    const auto &peers = adhocctl->peers();
+    return static_cast<std::size_t>(std::count_if(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return peer_visible(p.mac); }));
 }
 
 namespace {
@@ -262,8 +270,11 @@ void AdhocctlGetPeerList(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocctlGetPeerList(%08X, %08X): %zu peer(s)", size_address, buffer, c.peers().size());
     if (size_address == 0) return ret(ctx, kErrorInvalidArg);
     auto &m = rt.memory();
-    const auto &peers = c.peers();
-    const std::uint32_t available = static_cast<std::uint32_t>(net(rt).game_peer_count());
+    std::vector<ad::Peer> peers;
+    for (const ad::Peer &p : c.peers()) {
+        if (net(rt).peer_visible(p.mac)) peers.push_back(p);
+    }
+    const std::uint32_t available = static_cast<std::uint32_t>(peers.size());
     if (buffer == 0) {
         m.store32(size_address, available * kPeerInfoSize);
         return ret(ctx, 0);
@@ -435,6 +446,8 @@ bool Runtime::adhoc_peer_hidden(const std::array<std::uint8_t, 6> &mac) {
     const bool member = std::any_of(peers.begin(), peers.end(), [&](const adhoc::Peer &p) { return p.mac == mac; });
     return member && !s.peer_visible(mac);
 }
+
+void Runtime::pump_adhoc_messages() { hle::net_pump_host_messages(*this, hle::net_state(*this)); }
 
 void Runtime::send_adhoc_message(std::vector<std::uint8_t> message) {
     auto &outbox = hle::net_state(*this).host_outbox;

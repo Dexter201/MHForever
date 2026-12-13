@@ -120,6 +120,10 @@ void PdpCreate(Runtime &rt, Context &ctx) {
     write_mac(rt, arg(ctx, 0), s.mac);
     const auto created = s.sockets->pdp_create(static_cast<std::uint16_t>(arg(ctx, 1)));
     NET_TRACE("sceNetAdhocPdpCreate = %d", static_cast<int>(created));
+    if (static_cast<int>(created) > 0 && (arg(ctx, 1) & 0xFFFFu) != 0) { // the game's socket, for the game program's messages
+        s.host_socket = static_cast<int>(created);
+        s.host_port = static_cast<std::uint16_t>(arg(ctx, 1));
+    }
     ret(ctx, static_cast<std::uint32_t>(created));
 }
 
@@ -129,6 +133,7 @@ void PdpDelete(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocPdpDelete(%d)", sarg(ctx, 0));
     std::uint32_t error = 0;
     if (unavailable(s, error)) return ret(ctx, error);
+    if (sarg(ctx, 0) == s.host_socket) s.host_socket = -1;
     ret(ctx, s.sockets->pdp_delete(sarg(ctx, 0)));
 }
 
@@ -143,6 +148,24 @@ void flush_host_outbox(NetState &s) {
     }
     NET_TRACE("sent %zu game program message(s) to %zu player(s)", s.host_outbox.size(), s.adhocctl->peers().size());
     s.host_outbox.clear();
+}
+
+// Runtime::pump_adhoc_messages: the game program's messages also come and go while the game itself neither sends nor
+// receives, which it does when it sees no other player. Only then: every datagram is the game program's or a hidden one.
+void pump_host_messages(Runtime &rt, NetState &s) {
+    if (s.host_socket < 0 || s.sockets == nullptr || s.game_peer_count() != 0) return;
+    flush_host_outbox(s);
+    std::vector<std::uint8_t> buffer(kPdpMax);
+    for (int taken = 0; taken < 256; ++taken) {
+        ad::Mac source{};
+        std::uint16_t port = 0;
+        std::uint32_t length = static_cast<std::uint32_t>(buffer.size());
+        if (s.sockets->pdp_recv(s.host_socket, source, port, buffer.data(), length) != 0) return;
+        if (s.host_handler != nullptr && length >= Runtime::kAdhocMessageMagic.size() &&
+            std::equal(Runtime::kAdhocMessageMagic.begin(), Runtime::kAdhocMessageMagic.end(), buffer.begin())) {
+            s.host_handler(rt, source, std::span<const std::uint8_t>(buffer.data(), length));
+        }
+    }
 }
 
 // sceNetAdhocPdpSend(id, destination mac, port, data, length, timeout, flag): to everyone of the group when the MAC is the
@@ -427,6 +450,8 @@ const HleFunction kFunctions[] = {
 };
 
 } // namespace
+
+void net_pump_host_messages(Runtime &rt, NetState &s) { pump_host_messages(rt, s); }
 
 std::span<const HleFunction> net_socket_functions() { return kFunctions; }
 

@@ -51,7 +51,7 @@ struct NetState {
     Runtime::AdhocMessageHandler host_handler = nullptr;
     Runtime::AdhocSendObserver send_observer = nullptr;
     std::size_t visible_peers = 0; // Runtime::set_adhoc_visible_peers: 0 shows every player to the game
-    // Whether the game sees this player of the group: one of the first `visible_peers` to have joined.
+    // Whether the game sees this player of the group: one of the same group of visible_peers + 1, by MAC (hle_net.cpp).
     [[nodiscard]] bool peer_visible(const adhoc::Mac &mac) const;
     [[nodiscard]] std::size_t game_peer_count() const;
     std::int32_t discover_status = kDiscoverNone;
@@ -105,5 +105,6 @@ struct NetState {
 [[nodiscard]] NetState &net_state(Runtime &rt);
 // Moves to the server Runtime::set_adhoc_server chose, when nothing would be cut off by it.
 void net_apply_server(NetState &s);
+void net_pump_host_messages(Runtime &rt, NetState &s); // hle_net_sockets.cpp
 
 } // namespace mhf::psp::hle

@@ -213,8 +213,11 @@ public:
     static constexpr std::array<std::uint8_t, 4> kAdhocMessageMagic{'M', 'H', 'F', 'X'};
     void set_adhoc_message_handler(AdhocMessageHandler handler);
     void send_adhoc_message(std::vector<std::uint8_t> message);
-    // A hall for more players than the game has slots: the game sees only the first `count` other players of the group
-    // (their datagrams, its peer list, its broadcasts); the others are "hidden", and only the game program's messages
+    // Sends and takes those messages now when the game sees no other player (it then neither sends nor receives).
+    void pump_adhoc_messages();
+    // A hall for more players than the game has slots: the game sees at most `count` other players of the group, those
+    // of its own group of count + 1 when all players are sorted by MAC, a choice every player makes alike (their
+    // datagrams, its peer list, its broadcasts); the others are "hidden", and only the game program's messages
     // reach them. 0: every player is shown. adhoc_peer_hidden() says whether a player of the group is one of those.
     void set_adhoc_visible_peers(std::size_t count);
     // Sees each datagram the game sends (before it goes out), e.g. to keep a copy of one the game sends only once.
