@@ -448,6 +448,19 @@ std::vector<std::uint8_t> g_own_appearance;
 std::uint32_t figurant_entry(const Figurant &f) { return g_figurant_entry + f.index * kFigurantEntrySize; }
 
 void on_game_datagram_sent(Runtime &, std::span<const std::uint8_t> datagram) {
+    // Research (MHF_HUB_TRACE): each game message but the transport's (family 0x60), with its code and first bytes.
+    static const bool trace = std::getenv("MHF_HUB_TRACE") != nullptr;
+    if (trace && datagram.size() >= 24 && datagram[6] != 0x60) {
+        std::string head;
+        char hex[4];
+        for (std::size_t i = 0; i < datagram.size() && i < 0x60; ++i) {
+            std::snprintf(hex, sizeof hex, "%02X", datagram[i]);
+            head += hex;
+            if (i % 4 == 3) head += ' ';
+        }
+        hub_log("[hub-trace] sent %zu bytes, code %02X/%02X v%u: %s\n", datagram.size(), datagram[6], datagram[7],
+                datagram[5], head.c_str());
+    }
     if (datagram.size() == 0xCE && datagram[6] == 0x62 && datagram[7] == 0x01) {
         g_own_appearance.assign(datagram.begin() + 0x18, datagram.end());
     }
