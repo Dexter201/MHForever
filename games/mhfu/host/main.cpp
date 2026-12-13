@@ -477,6 +477,7 @@ void quest_state_changed(Runtime &rt) {
 void quest_forget(Runtime &rt) {
     g_quest_hosting = g_quest_in_party = g_quest_has_target = g_quest_browsing = g_board_open = false;
     g_quest_page = 0;
+    g_board_seen_us = 0;
     g_hall_quests.clear();
     quest_state_changed(rt);
 }
@@ -544,6 +545,12 @@ bool hub_in_lobby(Runtime &rt) {
     if (!in_lobby) {
         left_hall = true;
         g_hall_quests.clear();
+        if (g_quest_browsing || g_board_open || g_board_seen_us != 0 || g_quest_page != 0) { // the board is gone too
+            g_quest_browsing = g_board_open = false;
+            g_board_seen_us = 0;
+            g_quest_page = 0;
+            quest_state_changed(rt);
+        }
     } else if (left_hall) {
         left_hall = false;
         if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {

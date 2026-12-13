@@ -333,11 +333,16 @@ void NetState::hub_update(std::uint64_t now_us) {
         const auto is_ranked = [&](const adhoc::Mac &m) {
             return std::any_of(ranked.begin(), ranked.end(), [&](const auto &e) { return e.second == m; });
         };
+        // A cancelled host can still be targeted until the next peer update.
+        // Hosting takes precedence over an old target when roles change.
+        const auto hosting = [&](const adhoc::Mac &m) {
+            return (flags_of(m) & Runtime::kAdhocHubHosting) != 0;
+        };
         const auto party_of = [&](const adhoc::Mac &host) {
             std::vector<adhoc::Mac> party;
             for (const auto &entry : ranked) { // oldest first
                 const adhoc::Mac *t = target_of(entry.second);
-                if (t != nullptr && *t == host && entry.second != host && party.size() < visible_peers) {
+                if (t != nullptr && *t == host && !hosting(entry.second) && party.size() < visible_peers) {
                     party.push_back(entry.second);
                 }
             }
@@ -345,7 +350,7 @@ void NetState::hub_update(std::uint64_t now_us) {
         };
         const auto in_party = [&](const adhoc::Mac &m) {
             const adhoc::Mac *t = target_of(m);
-            if (t == nullptr || *t == m || !is_ranked(*t)) return false;
+            if (t == nullptr || hosting(m) || !is_ranked(*t) || !hosting(*t)) return false;
             const auto party = party_of(*t);
             return std::find(party.begin(), party.end(), m) != party.end();
         };
@@ -353,7 +358,7 @@ void NetState::hub_update(std::uint64_t now_us) {
         std::vector<adhoc::Mac> hosts;
         std::map<adhoc::Mac, std::size_t> free_places;
         for (const auto &entry : ranked) {
-            if ((flags_of(entry.second) & Runtime::kAdhocHubHosting) == 0 || in_party(entry.second)) continue;
+            if (!hosting(entry.second)) continue;
             hosts.push_back(entry.second);
             const std::size_t party = party_of(entry.second).size();
             free_places[entry.second] = party < visible_peers ? visible_peers - party : 0;
