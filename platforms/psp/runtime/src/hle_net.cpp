@@ -308,68 +308,39 @@ void NetState::hub_update(std::uint64_t now_us) {
             if (p.settled) ranked.emplace_back(p.joined_us, m);
         }
         std::sort(ranked.begin(), ranked.end());
-        const std::size_t size = visible_peers + 1;
-        // Groups of `size` by seniority, then the quest moves, in seniority order: a player that targets a host of
-        // another group goes to the host's group, taking the place of its most recent player that neither hosts nor
-        // is in a party nor targets that host (the two swap). Every player computes the same groups.
-        std::vector<std::vector<adhoc::Mac>> groups;
-        for (std::size_t i = 0; i < ranked.size(); ++i) {
-            if (i % size == 0) groups.emplace_back();
-            groups.back().push_back(ranked[i].second);
-        }
-        const auto state_of = [&](const adhoc::Mac &m, std::uint8_t &flags, const adhoc::Mac *&target) {
-            if (m == mac) {
-                flags = hub_quest_flags;
-                target = hub_has_target ? &hub_target : nullptr;
-                return;
-            }
+        // No fixed groups: the game sees only the players of this player's quest, every other is a figurant. A
+        // player that asks for a host (its target: it chose that host's quest, or joined it) and that host see each
+        // other, and so do the players asking for the same host; a host takes the first visible_peers of them by
+        // seniority, and a player past them sees nobody. Every player computes the same, so it is mutual.
+        const auto target_of = [&](const adhoc::Mac &m) -> const adhoc::Mac * {
+            if (m == mac) return hub_has_target ? &hub_target : nullptr;
             const auto it = hub_peers.find(m);
-            flags = it == hub_peers.end() ? 0 : it->second.quest_flags;
-            target = it != hub_peers.end() && it->second.has_target ? &it->second.target : nullptr;
+            return it != hub_peers.end() && it->second.has_target ? &it->second.target : nullptr;
         };
-        const auto group_of = [&](const adhoc::Mac &m) -> std::size_t {
-            for (std::size_t g = 0; g < groups.size(); ++g) {
-                if (std::find(groups[g].begin(), groups[g].end(), m) != groups[g].end()) return g;
+        const auto party_of = [&](const adhoc::Mac &host) {
+            std::vector<adhoc::Mac> party;
+            for (const auto &entry : ranked) { // oldest first
+                const adhoc::Mac *t = target_of(entry.second);
+                if (t != nullptr && *t == host && entry.second != host && party.size() < visible_peers) {
+                    party.push_back(entry.second);
+                }
             }
-            return groups.size();
+            return party;
         };
-        const auto targeted = [&](const adhoc::Mac &m) {
-            for (const auto &entry : ranked) {
-                std::uint8_t f = 0;
-                const adhoc::Mac *t = nullptr;
-                state_of(entry.second, f, t);
-                if (t != nullptr && *t == m) return true;
-            }
-            return false;
+        const auto is_ranked = [&](const adhoc::Mac &m) {
+            return std::any_of(ranked.begin(), ranked.end(), [&](const auto &e) { return e.second == m; });
         };
-        for (const auto &entry : ranked) {
-            const adhoc::Mac &r = entry.second;
-            std::uint8_t flags = 0;
-            const adhoc::Mac *target = nullptr;
-            state_of(r, flags, target);
-            if (target == nullptr || *target == r) continue;
-            const std::size_t gr = group_of(r), gh = group_of(*target);
-            if (gh == groups.size() || gr == gh) continue;
-            auto &from = groups[gr];
-            auto &to = groups[gh];
-            if (to.size() < size) {
-                from.erase(std::find(from.begin(), from.end(), r));
-                to.push_back(r);
-                continue;
+        const adhoc::Mac *mine = target_of(mac);
+        if (mine != nullptr && *mine != mac && is_ranked(*mine)) {
+            const auto party = party_of(*mine);
+            if (std::find(party.begin(), party.end(), mac) != party.end()) {
+                shown.push_back(*mine);
+                for (const adhoc::Mac &m : party) {
+                    if (m != mac) shown.push_back(m);
+                }
             }
-            for (std::size_t k = to.size(); k-- > 0;) {
-                const adhoc::Mac x = to[k];
-                std::uint8_t xf = 0;
-                const adhoc::Mac *xt = nullptr;
-                state_of(x, xf, xt);
-                if (x == *target || xf != 0 || (xt != nullptr && *xt == *target) || targeted(x)) continue;
-                *std::find(from.begin(), from.end(), r) = x;
-                to[k] = r;
-                break;
-            }
-        }
-        for (const adhoc::Mac &m : groups[group_of(mac)]) {
-            if (m != mac) shown.push_back(m);
+        } else {
+            shown = party_of(mac); // the players asking for this one's quest, if any
         }
     }
     hub_shown = shown;

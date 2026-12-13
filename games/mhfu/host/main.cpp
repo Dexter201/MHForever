@@ -447,9 +447,10 @@ std::int32_t g_bay_owner = -1;                             // the pool index slo
 std::vector<std::uint8_t> g_own_appearance;
 std::uint32_t figurant_entry(const Figurant &f) { return g_figurant_entry + f.index * kFigurantEntrySize; }
 
-// --hall-hub quests. The game shows a player the quests of its own group only (the board asks its peers): a host's
-// quest is said to the whole hall ('Q' every 2 s), and at the board Triangle asks the groups to put this player in
-// the group of the next host of another group, whose quest the board then shows.
+// --hall-hub quests. The game sees only the players of this player's quest (the runtime's hub_update), and its board
+// asks those only: a host's quest is said to the whole hall ('Q' every 2 s), and at the board Triangle chooses the
+// next host whose quest the game does not see yet; that host and this player then see each other, and the board
+// shows its quest.
 constexpr std::uint8_t kMessageQuest = 'Q';
 constexpr std::uint64_t kQuestHeardFor = 6'000'000, kQuestTargetFor = 60'000'000;
 struct HallQuest {
@@ -1354,7 +1355,7 @@ void on_board_guide(Runtime &rt, Context &ctx) {
     if (hosts.empty()) return;
     g_board_guide = true;
     constexpr std::uint32_t kTriangle = 0x1000;
-    if (region::mh_pad_pressed && (m.load32(*region::mh_pad_pressed) & kTriangle) != 0) {
+    if (!g_quest_in_party && region::mh_pad_pressed && (m.load32(*region::mh_pad_pressed) & kTriangle) != 0) {
         g_quest_next %= hosts.size();
         g_quest_target = hosts[g_quest_next++];
         g_quest_has_target = true;

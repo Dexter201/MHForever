@@ -60,7 +60,7 @@ struct NetState {
     // --hall-hub: the groups go by seniority in the group (who joined first), not by MAC, so that a newcomer never takes
     // the place of a player the game already shows. Each player says how long it has been in the group ("MHFX" 'S'
     // messages, every half second); hub_update() ranks the players that are settled by when they joined (then by MAC)
-    // and keeps in hub_shown the ones of this player's group of visible_peers + 1. A newcomer is settled, and shows
+    // and keeps in hub_shown the players of this player's quest (see hub_update). A newcomer is settled, and shows
     // anyone to its game, once it has heard every player of its list (or after a while), so its list is complete.
     struct HubPeer {
         std::uint64_t joined_us = 0; // in this runtime's clock: when the message came, less the time it said
