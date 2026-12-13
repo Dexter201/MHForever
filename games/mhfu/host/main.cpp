@@ -537,7 +537,20 @@ std::vector<std::uint8_t> hub_message(std::uint8_t type, std::size_t size) {
 bool hub_in_lobby(Runtime &rt) {
     const mhf::psp::Program *overlay = rt.active_overlay_at(*region::mh_lobby_player_queue_ptr);
     const bool in_lobby = overlay != nullptr && std::string_view(overlay->name).ends_with("_ovl_lobby_task");
-    if (!in_lobby && (g_quest_hosting || g_quest_in_party || g_quest_has_target || !g_hall_quests.empty())) quest_forget(rt);
+    // The quest state lasts through the quest: the party's players keep seeing each other there (its datagrams, the
+    // game's broadcasts). It is forgotten once back in the hall. (Forgotten as the hall was left, the party saw nobody
+    // in the quest, and a host whose guests left the hall first took in the next player asking for its quest.)
+    static bool left_hall = false;
+    if (!in_lobby) {
+        left_hall = true;
+        g_hall_quests.clear();
+    } else if (left_hall) {
+        left_hall = false;
+        if (g_quest_hosting || g_quest_in_party || g_quest_has_target) {
+            quest_forget(rt);
+            hub_log("[hub] back in the hall: quest state forgotten\n");
+        }
+    }
     if (!in_lobby && !g_figurants.empty()) {
         hub_log("[hub] the hall is gone: %zu figurant(s) forgotten\n", g_figurants.size());
         g_figurants.clear();
