@@ -299,7 +299,7 @@ void NetState::hub_update(std::uint64_t now_us) {
         if (hub_has_target) std::copy(hub_target.begin(), hub_target.end(), m.begin() + 14);
         m[20] = hub_page;
         if (host_outbox.size() >= 64) host_outbox.erase(host_outbox.begin());
-        host_outbox.push_back(std::move(m));
+        host_outbox.push_back({std::move(m), std::nullopt});
     }
     // The ranking: this player and the settled players it heard, oldest first; the game sees the others of its group.
     std::vector<std::pair<std::uint64_t, adhoc::Mac>> ranked;
@@ -647,7 +647,13 @@ void Runtime::pump_adhoc_messages() { hle::net_pump_host_messages(*this, hle::ne
 void Runtime::send_adhoc_message(std::vector<std::uint8_t> message) {
     auto &outbox = hle::net_state(*this).host_outbox;
     if (outbox.size() >= 64) outbox.erase(outbox.begin()); // nothing sends: keep the newest
-    outbox.push_back(std::move(message));
+    outbox.push_back({std::move(message), std::nullopt});
+}
+
+void Runtime::send_adhoc_message_to(const adhoc::Mac &destination, std::vector<std::uint8_t> message) {
+    auto &outbox = hle::net_state(*this).host_outbox;
+    if (outbox.size() >= 64) return;
+    outbox.push_back({std::move(message), destination});
 }
 
 void Runtime::set_adhoc_server(std::string_view server) {

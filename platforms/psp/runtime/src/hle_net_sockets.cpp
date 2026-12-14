@@ -141,8 +141,9 @@ void PdpDelete(Runtime &rt, Context &ctx) {
 // to every player; they leave on the game's next send or receive, as a hall player who stands still sends nothing.
 void flush_host_outbox(NetState &s) {
     if (s.host_outbox.empty() || s.host_socket < 0) return;
-    for (const auto &message : s.host_outbox) {
+    for (const auto &[message, destination] : s.host_outbox) {
         for (const ad::Peer &peer : s.adhocctl->peers()) {
+            if (destination && peer.mac != *destination) continue;
             (void)s.sockets->pdp_send(s.host_socket, peer.mac, s.host_port, message.data(), static_cast<std::uint32_t>(message.size()));
         }
     }

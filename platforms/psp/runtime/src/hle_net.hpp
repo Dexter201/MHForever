@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -48,7 +49,11 @@ struct NetState {
     bool server_pending = false;
     adhoc::Mac mac{};
     // Runtime::send_adhoc_message: waiting for the game's next datagram, which says the socket and port to use.
-    std::vector<std::vector<std::uint8_t>> host_outbox;
+    struct HostMessage {
+        std::vector<std::uint8_t> data;
+        std::optional<adhoc::Mac> destination;
+    };
+    std::vector<HostMessage> host_outbox;
     int host_socket = -1;          // the socket and port of the game's last send, where host_outbox goes
     std::uint16_t host_port = 0;
     Runtime::AdhocMessageHandler host_handler = nullptr;

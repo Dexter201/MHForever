@@ -213,6 +213,8 @@ public:
     static constexpr std::array<std::uint8_t, 4> kAdhocMessageMagic{'M', 'H', 'F', 'X'};
     void set_adhoc_message_handler(AdhocMessageHandler handler);
     void send_adhoc_message(std::vector<std::uint8_t> message);
+    // Private application data, addressed to one current member only (no broadcast fallback).
+    void send_adhoc_message_to(const std::array<std::uint8_t, 6> &destination, std::vector<std::uint8_t> message);
     // Sends and takes those messages now when the game sees no other player (it then neither sends nor receives).
     void pump_adhoc_messages();
     // A hall for more players than the game has slots: the game sees at most `count` other players of the group, those
