@@ -486,6 +486,10 @@ constexpr std::uint64_t kSeatWaitFor = 10'000'000;
 std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
 bool g_board_open = false;         // Square at the board: its menu is open, the hosts peeked at
 std::size_t g_board_page = 0;      // which 3 hosts the next opening peeks at
+// The board is not closed by its guide being drawn again until the game's question (66/01) has had its answers: the
+// hosts must still be seen when they come. Extended by the opening and by each 66/01.
+constexpr std::uint64_t kBoardHoldFor = 3'000'000;
+std::uint64_t g_board_hold_until_us = 0;
 void board_peek(Runtime &rt, bool open) {
     std::vector<std::array<std::uint8_t, 6>> hosts;
     if (open && !g_hall_quests.empty()) {
@@ -494,6 +498,7 @@ void board_peek(Runtime &rt, bool open) {
         ++g_board_page;
     }
     g_board_open = open;
+    if (open) g_board_hold_until_us = rt.now_us() + kBoardHoldFor;
     rt.set_adhoc_hub_peek(hosts);
     hub_log("[hub] quest board %s: %zu host(s) seen\n", open ? "opened" : "closed", hosts.size());
 }
@@ -551,6 +556,7 @@ void on_game_datagram_sent(Runtime &rt, const std::array<std::uint8_t, 6> &desti
             std::array<std::uint8_t, 6> self{};
             if (region::mh_hall_local_mac) rt.memory().copy_out(*region::mh_hall_local_mac, self);
             std::size_t given = 0;
+            if (g_board_open) g_board_hold_until_us = rt.now_us() + kBoardHoldFor;
             for (const HallQuest &q : g_hall_quests) {
                 if (q.posted.size() < 24 || (g_quest_in_party && q.host == g_quest_target)) continue; // its own host answers
                 std::vector<std::uint8_t> answer = q.posted;
@@ -2040,7 +2046,7 @@ void on_hall_guide_text(Runtime &rt, Context &ctx) {
         const std::uint32_t texts = gm.load32(*region::mh_text_manager_ptr);
         if (texts != 0 && ctx.gpr[17] == meal_call(rt, ctx, *region::mh_text_get, texts, gm.load16(*region::mh_guide_quest_board_text))) {
             const std::uint64_t now = rt.now_us();
-            if (g_board_open && now - g_board_seen_us > 500'000) board_peek(rt, false);
+            if (g_board_open && now - g_board_seen_us > 500'000 && now >= g_board_hold_until_us) board_peek(rt, false);
             g_board_seen_us = now;
         }
     }
