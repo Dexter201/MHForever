@@ -485,7 +485,7 @@ std::vector<std::uint8_t> g_quest_posted; // this player's game's 66/06, while i
 constexpr std::uint64_t kSeatWaitFor = 10'000'000;
 std::uint64_t g_board_seen_us = 0; // when the board's guide ("Check Quest Board") was last drawn
 bool g_board_open = false;         // Square at the board: its menu is open, the hosts peeked at
-std::size_t g_board_page = 0;      // which 3 hosts the next opening peeks at
+std::array<std::uint8_t, 6> g_board_last{}; // the last host the board's previous opening peeked at
 // The board is not closed by its guide being drawn again until the game's question (66/01) has had its answers: the
 // hosts must still be seen when they come. Extended by the opening and by each 66/01.
 constexpr std::uint64_t kBoardHoldFor = 3'000'000;
@@ -493,9 +493,15 @@ std::uint64_t g_board_hold_until_us = 0;
 void board_peek(Runtime &rt, bool open) {
     std::vector<std::array<std::uint8_t, 6>> hosts;
     if (open && !g_hall_quests.empty()) {
-        const std::size_t n = g_hall_quests.size(), start = (g_board_page * 3) % n;
-        for (std::size_t k = 0; k < std::min<std::size_t>(3, n); ++k) hosts.push_back(g_hall_quests[(start + k) % n].host);
-        ++g_board_page;
+        // Pages follow the hosts' MAC order from the one after the last peeked: quests that lapse between two openings
+        // do not make a host skipped or shown twice.
+        std::vector<std::array<std::uint8_t, 6>> all;
+        for (const HallQuest &q : g_hall_quests) all.push_back(q.host);
+        std::sort(all.begin(), all.end());
+        const std::size_t n = all.size();
+        const std::size_t start = std::upper_bound(all.begin(), all.end(), g_board_last) - all.begin();
+        for (std::size_t k = 0; k < std::min<std::size_t>(3, n); ++k) hosts.push_back(all[(start + k) % n]);
+        g_board_last = hosts.back();
     }
     g_board_open = open;
     if (open) g_board_hold_until_us = rt.now_us() + kBoardHoldFor;
