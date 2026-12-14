@@ -272,7 +272,9 @@ void PdpRecv(Runtime &rt, Context &ctx) {
             s.host_handler(rt, source, std::span<const std::uint8_t>(buffer.data(), length));
             return true;
         }
-        return !s.peer_visible(source);
+        // A board's detail request (66/05) and its answer cross the party limits: hosts are asked from the whole hall.
+        const bool board_detail = length >= 8 && buffer[6] == 0x66 && buffer[7] == 0x05;
+        return !board_detail && !s.peer_visible(source);
     };
     for (int taken = 0; result == 0 && not_for_the_game(); ++taken) {
         if (taken == 256) return ret(ctx, se::kWouldBlock);
