@@ -133,7 +133,10 @@ void PdpDelete(Runtime &rt, Context &ctx) {
     NET_TRACE("sceNetAdhocPdpDelete(%d)", sarg(ctx, 0));
     std::uint32_t error = 0;
     if (unavailable(s, error)) return ret(ctx, error);
-    if (sarg(ctx, 0) == s.host_socket) s.host_socket = -1;
+    if (sarg(ctx, 0) == s.host_socket) {
+        s.host_socket = -1;
+        s.game_inbox.clear();
+    }
     ret(ctx, s.sockets->pdp_delete(sarg(ctx, 0)));
 }
 
@@ -233,15 +236,19 @@ void PdpRecv(Runtime &rt, Context &ctx) {
     const std::int32_t room = static_cast<std::int32_t>(rt.memory().load32(length_address));
     if (room < 0) return ret(ctx, se::kInvalidArg);
     if (id == s.host_socket) flush_host_outbox(s);
+    constexpr std::uint64_t kGivenFor = 3'000'000; // an answer belongs to the board consulted now
+    const std::uint64_t now = rt.now_us();
+    std::erase_if(s.game_inbox, [&](const NetState::Given &g) { return now - g.at_us > kGivenFor; });
     if (id == s.host_socket && !s.game_inbox.empty()) { // Runtime::give_adhoc_datagram
-        auto &[source, data] = s.game_inbox.front();
+        const auto [source, data, at_us] = std::move(s.game_inbox.front());
+        s.game_inbox.erase(s.game_inbox.begin());
         const auto size = static_cast<std::uint32_t>(data.size());
         rt.memory().store32(length_address, size);
+        // Too big for the game's buffer: told once and dropped, so that it never blocks the datagrams behind it.
         if (size > static_cast<std::uint32_t>(room)) return ret(ctx, se::kNotEnoughSpace);
         write_mac(rt, mac_address, source);
         rt.memory().store16(port_address, s.host_port);
         if (size != 0) rt.memory().copy_in(buffer_address, std::span<const std::uint8_t>(data.data(), size));
-        s.game_inbox.erase(s.game_inbox.begin());
         NET_TRACE("sceNetAdhocPdpRecv(%d): %u bytes given (a hall player's)", id, size);
         return ret(ctx, 0);
     }

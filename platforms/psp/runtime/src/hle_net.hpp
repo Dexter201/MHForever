@@ -88,7 +88,12 @@ struct NetState {
     adhoc::Mac hub_target{};
     std::vector<adhoc::Mac> hub_seats; // this player's, while it hosts
     std::vector<adhoc::Mac> hub_peek;  // Runtime::set_adhoc_hub_peek
-    std::vector<std::pair<adhoc::Mac, std::vector<std::uint8_t>>> game_inbox; // Runtime::give_adhoc_datagram
+    struct Given {
+        adhoc::Mac source;
+        std::vector<std::uint8_t> data;
+        std::uint64_t at_us;
+    };
+    std::vector<Given> game_inbox; // Runtime::give_adhoc_datagram: answers for the board in use, dropped when it is closed
     std::string hub_last_log;
     void hub_update(std::uint64_t now_us);
     // A seniority message: taken here, never given to the game nor to the game program.

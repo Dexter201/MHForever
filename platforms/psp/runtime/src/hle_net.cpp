@@ -623,12 +623,16 @@ void Runtime::set_adhoc_hub_quest(std::uint8_t flags, const std::array<std::uint
     if (target != nullptr) s.hub_target = *target;
 }
 
-void Runtime::set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts) { hle::net_state(*this).hub_peek = hosts; }
+void Runtime::set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> &hosts) {
+    auto &s = hle::net_state(*this);
+    s.hub_peek = hosts;
+    if (hosts.empty()) s.game_inbox.clear(); // the board is closed: its answers are not for the next one
+}
 
 void Runtime::give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram) {
     auto &inbox = hle::net_state(*this).game_inbox;
     if (inbox.size() >= 32) inbox.erase(inbox.begin());
-    inbox.emplace_back(source, std::move(datagram));
+    inbox.push_back({source, std::move(datagram), now_us()});
 }
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }

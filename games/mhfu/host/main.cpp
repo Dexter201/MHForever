@@ -529,6 +529,7 @@ void quest_forget(Runtime &rt) {
     g_quest_posted.clear();
     g_hall_quests.clear();
     if (g_board_open) board_peek(rt, false);
+    else rt.set_adhoc_hub_peek({}); // also drops the board's answers still waiting
     g_board_seen_us = 0;
     quest_state_changed(rt);
 }
