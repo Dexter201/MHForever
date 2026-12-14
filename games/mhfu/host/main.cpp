@@ -35,6 +35,7 @@
 
 #include "hall_roster.hpp"
 #include "hall_card.hpp"
+#include "hall_gift.hpp"
 #include "host/keymap.hpp"
 #include "host/padmap.hpp"
 
@@ -428,6 +429,11 @@ struct CardTarget { hall::Mac mac{}; hall::Card card{}; };
 std::array<CardTarget, 3> g_card_out{};
 std::uint32_t g_card_scratch = 0;
 struct Figurant {
+    struct {
+        hall::Gift offer, sent, accept, waiting, delivery, reply;
+        std::uint32_t received = 0;
+        std::uint64_t retry = 0;
+    } exchange;
     hall::Card card{};
     bool card_reply = false;
     std::array<std::uint8_t, 6> mac{};
@@ -978,7 +984,7 @@ void on_members_done(Runtime &rt, Context &ctx) {
 constexpr std::uint32_t kPeerCount = 0xEE3, kPeerEntries = 0x57C, kPeerEntrySize = 0xC8, kPeerEquipment = 0x40;
 // Player Info reads a private table only during the native update and draw calls.
 // Keep the network's real peers unchanged, even when the party already fills all three rows.
-constexpr std::uint32_t kPeerTableCopy = 0xF00;
+constexpr std::uint32_t kPeerTableCopy = 0x12D6; // Includes LobbyNet state at +0x12D5 checked by Receive before sending.
 std::uint32_t g_peer_shadow = 0, g_peer_table_saved = 0;
 std::size_t g_player_info_page = 0;
 hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self) {
@@ -1005,6 +1011,263 @@ hall::Roster hall_roster(psprecomp::GuestMemory &m, std::uint32_t &self) {
     }
     return roster;
 }
+using Gift = hall::Gift;
+static constexpr std::uint32_t kOfferMac = 0xAD, kOfferItem = 0xB4, kOfferCat = 0x9C;
+static constexpr std::uint8_t kOffer = 1, kAccept = 2, kReceipt = 3, kWithdraw = 4;
+
+Figurant *gift_peer(const hall::Mac &mac) {
+    for (auto &f : g_figurants) {
+        if (f.stage == FigurantStage::Live && f.mac == mac) return &f;
+    }
+    return nullptr;
+}
+
+void send_gift(Runtime &rt, const hall::Mac &to, std::uint8_t phase, const Gift &gift) {
+    const auto length = Gift::length(gift.kind);
+    auto msg = hub_message('T', 4 + length);
+    msg[6] = phase;
+    msg[7] = gift.kind;
+    std::memcpy(msg.data() + 8, &gift.id, 4);
+    std::copy_n(gift.data.begin(), length, msg.begin() + Gift::header);
+    rt.send_adhoc_message_to(to, std::move(msg));
+}
+
+void gift_message(Runtime &rt, const hall::Mac &source, std::span<const std::uint8_t> msg) {
+    if (msg.size() < Gift::header || msg[5] != 1 || msg.size() != Gift::header + Gift::length(msg[7]) ||
+        !hub_in_lobby(rt) || !rt.adhoc_peer_hidden(source)) return;
+    auto *f = gift_peer(source);
+    if (!f) return;
+    auto &s = f->exchange;
+    Gift g;
+    g.kind = msg[7];
+    std::memcpy(&g.id, msg.data() + 8, 4);
+    std::copy(msg.begin() + Gift::header, msg.end(), g.data.begin());
+    g.time = rt.now_us();
+    if (!g.valid()) return;
+    if (msg[6] == kOffer && g.request()) {
+        if (g.id == s.received || (s.offer.fresh(g.time) && static_cast<std::int32_t>(g.id - s.offer.id) < 0)) return;
+        if (s.offer.id != g.id) hub_log("[gift] offer %u from %s type %u\n", g.id, mac_text(source).c_str(), g.kind);
+        s.offer = g;
+    } else if (msg[6] == kWithdraw && g.matches(s.offer)) {
+        s.received = g.id; // also ignore a late duplicate of this withdrawn offer
+        s.offer = {};
+    } else if (msg[6] == kAccept && g.request()) {
+        if (s.reply.fresh(g.time) && s.reply.answers(g)) {
+            send_gift(rt, source, kReceipt, s.reply);
+        } else if (s.sent.fresh(g.time) && g.matches(s.sent)) {
+            s.accept = g;
+        }
+    } else if (msg[6] == kReceipt && s.waiting.fresh(g.time) && g.answers(s.waiting)) {
+        s.delivery = g;
+    }
+}
+
+// Draw and select the same three hunters. Keep the native Give menu's extra cancel row.
+std::size_t g_give_page = 0, g_receive_page = 0;
+void on_give_list(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || g_figurants.empty() || !hub_in_lobby(rt) || !region::mh_pad_pressed) return;
+    const auto buttons = rt.memory().load32(*region::mh_pad_pressed);
+    const int direction = int((buttons & 0x200) != 0) - int((buttons & 0x100) != 0);
+    if (!direction || ctx.gpr[18] != 0) return;
+    std::uint32_t self = 0;
+    const auto roster = hall_roster(rt.memory(), self);
+    g_give_page = roster.page(g_give_page, direction, nullptr);
+    rt.memory().store8(ctx.gpr[16] + 0x587, 0);
+    hub_log("[gift] Give page %zu\n", g_give_page + 1);
+}
+void on_give_peer(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || g_figurants.empty() || g_peer_table_saved || !hub_in_lobby(rt)) return;
+    auto &m = rt.memory();
+    const auto caller = m.load32(ctx.gpr[29] + 0x1C);
+    switch (caller) {
+    case 0x08829D10: case 0x0882A8C8: // names and eligibility
+    case 0x0881D570: case 0x0881D618: // item
+    case 0x0883CE88: case 0x0883CF50: // comrade
+        break;
+    default: return;
+    }
+    std::uint32_t self = 0;
+    const auto roster = hall_roster(m, self);
+    g_give_page = roster.page(g_give_page, 0, nullptr);
+    const auto index = g_give_page * hall::Roster::rows + ctx.gpr[18];
+    ctx.gpr[2] = index < roster.count ? roster.hunters[index].entry : 0;
+    if (ctx.gpr[2] && gift_peer(roster.hunters[index].mac) && !m.load8(ctx.gpr[2] + 0xBF)) {
+        // The extra entry has no network state. 0882A8B8 treats a zero state as an empty row.
+        m.store8(ctx.gpr[2] + 0xBF, 1);
+    }
+}
+
+// Only the Receive menu borrows the table. The actual game still has exactly its quest peers.
+void receive_menu(Runtime &rt, Context &ctx, bool update) {
+    if (!g_hall_hub || !g_peer_shadow || g_peer_table_saved || g_figurants.empty() || !hub_in_lobby(rt)) return;
+    auto &m = rt.memory();
+    const auto table = m.load32(*region::mh_peer_table_ptr);
+    const auto cockpit = ctx.gpr[4];
+    std::uint32_t self = 0;
+    const auto roster = hall_roster(m, self);
+    if (!self || !cockpit || !roster.count) return;
+    const auto buttons = update && !m.load8(cockpit + 0x57E) && region::mh_pad_pressed ? m.load32(*region::mh_pad_pressed) : 0u;
+    const int direction = int((buttons & 0x200) != 0) - int((buttons & 0x100) != 0);
+    g_receive_page = roster.page(g_receive_page, direction, nullptr);
+    const auto first = g_receive_page * hall::Roster::rows;
+    const auto rows = std::min(hall::Roster::rows, roster.count - first);
+    if (direction) m.store8(cockpit + 0x57F, 0);
+    std::array<std::uint8_t, kPeerTableCopy> copy{};
+    m.copy_out(table, copy);
+    auto entries = std::span(copy).subspan(kPeerEntries);
+    m.copy_out(self, entries.first(kPeerEntrySize));
+    for (std::size_t i = 0; i < rows; ++i) {
+        const auto &h = roster.hunters[first + i];
+        auto row = entries.subspan((i + 1) * kPeerEntrySize, kPeerEntrySize);
+        m.copy_out(h.entry, row);
+        auto *f = gift_peer(h.mac);
+        if (!f || h.entry != figurant_entry(*f)) continue;
+        const auto &offer = f->exchange.offer;
+        std::fill_n(row.begin() + kOfferMac, 6, 0);
+        std::fill_n(row.begin() + kOfferItem, 4, 0);
+        if (!offer.fresh(rt.now_us())) continue;
+        m.copy_out(*region::mh_hall_local_mac, row.subspan(kOfferMac, 6));
+        std::copy_n(offer.data.begin(), Gift::length(offer.kind), row.begin() + (offer.kind == Gift::item ? kOfferItem : kOfferCat));
+    }
+    copy[kPeerCount] = static_cast<std::uint8_t>(rows + 1);
+    m.copy_in(g_peer_shadow, copy);
+    g_peer_table_saved = table;
+    m.store32(*region::mh_peer_table_ptr, g_peer_shadow);
+}
+void on_receive_input(Runtime &rt, Context &ctx) { receive_menu(rt, ctx, true); }
+void on_receive_draw(Runtime &rt, Context &ctx) { receive_menu(rt, ctx, false); }
+
+// Capture only native accepts and receipts. A receipt must belong to the offer we are
+// processing, and an accept must match the data that the player just confirmed.
+struct GiftDispatch {
+    hall::Mac source{};
+    Gift gift{};
+};
+const GiftDispatch *g_dispatch = nullptr;
+void on_gift_send(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || !ctx.gpr[17] || !hub_in_lobby(rt)) return;
+    auto &m = rt.memory();
+    Gift g;
+    g.kind = static_cast<std::uint8_t>(ctx.gpr[22]);
+    const auto size = Gift::length(g.kind);
+    if (!size) return;
+    hall::Mac target{};
+    m.copy_out(ctx.gpr[17], target);
+    auto *f = gift_peer(target);
+    if (!f || !rt.adhoc_peer_hidden(target)) return;
+    auto &s = f->exchange;
+    g.time = rt.now_us();
+    m.copy_out(ctx.gpr[20] + 12, std::span(g.data).first(size));
+    if (g.request()) {
+        g.id = s.offer.id;
+        if (!s.offer.fresh(g.time) || !g.matches(s.offer)) return;
+        s.waiting = g;
+        s.retry = g.time;
+        send_gift(rt, target, kAccept, g);
+    } else {
+        if (!g_dispatch || g_dispatch->source != target) return;
+        g.id = g_dispatch->gift.id;
+        if (!g.answers(g_dispatch->gift)) return;
+        s.reply = g;
+        send_gift(rt, target, kReceipt, g);
+    }
+    hub_log("[gift] sent type %u to %s, id %u\n", g.kind, mac_text(target).c_str(), g.id);
+}
+void on_gift_name(Runtime &, Context &ctx) {
+    if (!ctx.gpr[2] && g_dispatch && g_dispatch->gift.kind == Gift::cat) {
+        if (auto *f = gift_peer(g_dispatch->source)) ctx.gpr[2] = figurant_entry(*f);
+    }
+}
+// Native Give cancels every frame if the recipient leaves. A live figurant
+// is still here even though its MAC is absent from the quest peer table.
+void on_gift_present(Runtime &rt, Context &ctx) {
+    if (!g_hall_hub || ctx.gpr[4] || g_figurants.empty()) return;
+    hall::Mac target{};
+    rt.memory().copy_out(ctx.gpr[16] + 0x5CE, target);
+    if (gift_peer(target) && rt.adhoc_peer_hidden(target)) ctx.gpr[4] = 1;
+}
+void on_gift_read(Runtime &rt, Context &ctx) {
+    if (!g_dispatch) return;
+    const auto &g = g_dispatch->gift;
+    auto &m = rt.memory();
+    const auto from = ctx.gpr[29] + 0xE8;
+    const auto body = from + 0x20;
+    m.copy_in(from, g_dispatch->source);
+    m.store32(body, g.kind);
+    hall::Mac self{};
+    m.copy_out(*region::mh_hall_local_mac, self);
+    m.copy_in(body + 4, self);
+    m.copy_in(body + 12, std::span(g.data).first(Gift::length(g.kind)));
+}
+
+void dispatch_gift(Runtime &rt, Context &ctx, const hall::Mac &source, const Gift &g) {
+    if (g_dispatch || !region::mh_hall_gift_dispatch || !g_card_scratch) return;
+    auto &m = rt.memory();
+    const auto scratch = g_card_scratch + hall::Card::size + 8;
+    const auto table = m.load32(*region::mh_peer_table_ptr);
+    if (!table || !m.contains(table, kPeerTableCopy)) return;
+    // 0889B1A4 receives a copy of the message context. Its third word is LobbyNet.
+    for (unsigned i = 0; i < 20; i += 4) m.store32(scratch + i, i == 8 ? table : 0);
+    const GiftDispatch call_data{source, g};
+    Context call = ctx;
+    call.gpr[4] = scratch;
+    g_dispatch = &call_data;
+    rt.call(call, *region::mh_hall_gift_dispatch);
+    g_dispatch = nullptr;
+    hub_log("[gift] dispatched type %u from %s, id %u\n", g.kind, mac_text(source).c_str(), g.id);
+}
+
+void gift_frame(Runtime &rt, Context &ctx) {
+    if (g_peer_table_saved || !g_card_scratch || !region::mh_hall_local_mac) return;
+    auto &m = rt.memory();
+    std::uint32_t self = 0;
+    (void)hall_roster(m, self);
+    if (!self) return;
+    const auto now = rt.now_us();
+    hall::Mac recipient{};
+    m.copy_out(self + kOfferMac, recipient);
+    for (auto &f : g_figurants) {
+        if (f.stage != FigurantStage::Live || !rt.adhoc_peer_hidden(f.mac)) continue;
+        auto &s = f.exchange;
+        if (recipient == f.mac) {
+            Gift offer;
+            offer.kind = m.load16(self + kOfferItem) ? Gift::item : Gift::cat;
+            m.copy_out(self + (offer.kind == Gift::item ? kOfferItem : kOfferCat),
+                       std::span(offer.data).first(Gift::length(offer.kind)));
+            offer.id = s.sent.id;
+            if (!offer.id || !offer.matches(s.sent)) {
+                offer.id = static_cast<std::uint32_t>(now) | 1u;
+                s.sent = offer;
+                hub_log("[gift] offering type %u to %s, id %u\n", offer.kind, mac_text(f.mac).c_str(), offer.id);
+            }
+            if (!s.sent.time || now - s.sent.time > 300'000) {
+                s.sent.time = now;
+                send_gift(rt, f.mac, kOffer, s.sent);
+            }
+            if (s.accept.fresh(now) && s.accept.matches(s.sent)) {
+                const auto request = s.accept;
+                s.accept = {};
+                dispatch_gift(rt, ctx, f.mac, request);
+                s.sent = {};
+            }
+        } else {
+            if (s.sent.id) send_gift(rt, f.mac, kWithdraw, s.sent);
+            s.sent = s.accept = {};
+        }
+        if (s.waiting.fresh(now)) {
+            if (s.delivery.answers(s.waiting)) {
+                const auto response = s.delivery;
+                s.received = response.id;
+                s.offer = s.waiting = s.delivery = {};
+                dispatch_gift(rt, ctx, f.mac, response);
+            } else if (now - s.retry > 400'000) {
+                s.retry = now;
+                send_gift(rt, f.mac, kAccept, s.waiting);
+            }
+        }
+    }
+}
+
 // Guild Card -> Give. Only the current page can be checked. Never replace a checked
 // row when the roster changes. Its MAC stays attached until the player leaves the menu.
 std::size_t g_card_page = 0;
@@ -1214,7 +1477,7 @@ void on_label_player(Runtime &rt, Context &ctx) {
 void on_player_draw(Runtime &rt, Context &ctx) {
     if (g_hall_hub) {
         hub_frame(rt, ctx);
-        if (!g_figurants.empty()) card_frame(rt, ctx);
+        if (!g_figurants.empty()) { card_frame(rt, ctx); gift_frame(rt, ctx); }
     }
     if (!clone_test()) return;
     psprecomp::GuestMemory &m = rt.memory();
@@ -1296,7 +1559,7 @@ void reserve_staging_block(Runtime &rt) {
         if (const auto block = rt.allocate_user_block("hall hub figurant VRAM parts", kMaxFigurants * kPlayerFixVramSize)) {
             g_figurant_vram = *block;
         }
-        if (const auto block = rt.allocate_user_block("hall hub card", hall::Card::size + 8)) g_card_scratch = *block;
+        if (const auto block = rt.allocate_user_block("hall hub card", hall::Card::size + 32)) g_card_scratch = *block;
         if (const auto block = rt.allocate_user_block("hall hub peer table copy", kPeerTableCopy)) g_peer_shadow = *block;
         std::fprintf(stderr, "[hub] %u figurants: models 0x%08X, VRAM parts 0x%08X (0x%X free after)\n", kMaxFigurants,
                      g_figurant_models, g_figurant_vram, rt.user_free());
@@ -1358,6 +1621,10 @@ std::uint32_t find_peer(psprecomp::GuestMemory &m, const std::array<std::uint8_t
 
 void on_adhoc_message(Runtime &rt, const std::array<std::uint8_t, 6> &source, std::span<const std::uint8_t> message) {
     if constexpr (kHallAppearanceMapped) {
+        if (g_hall_hub && message.size() >= 8 && message[4] == 'T') {
+            gift_message(rt, source, message);
+            return;
+        }
         if (g_hall_hub && message.size() >= 8 && message[4] == 'G') {
             card_message(rt, source, message);
             return;
@@ -2753,6 +3020,16 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_hall_player_info_draw", &on_player_info_draw);
             runtime.register_hook("mh_hall_player_info_drawn", &on_player_info_end);
             if (g_hall_hub) {
+                runtime.register_hook("mh_hall_give_list", &on_give_list);
+                runtime.register_hook("mh_hall_give_peer", &on_give_peer);
+                runtime.register_hook("mh_hall_receive_input", &on_receive_input);
+                runtime.register_hook("mh_hall_receive_done", &on_player_info_end);
+                runtime.register_hook("mh_hall_receive_draw", &on_receive_draw);
+                runtime.register_hook("mh_hall_receive_drawn", &on_player_info_end);
+                runtime.register_hook("mh_hall_gift_send", &on_gift_send);
+                runtime.register_hook("mh_hall_gift_present", &on_gift_present);
+                runtime.register_hook("mh_hall_gift_read", &on_gift_read);
+                runtime.register_hook("mh_hall_gift_name", &on_gift_name);
                 runtime.register_hook("mh_hall_card_open", &on_card_open);
                 runtime.register_hook("mh_hall_card_input", &on_card_input);
                 runtime.register_hook("mh_hall_card_target", &on_card_target);
