@@ -454,7 +454,7 @@ struct Figurant {
 };
 // Figurants beyond the game's player slots: each is loaded through slot 5 (the "bay") with its own model memory and
 // fixed VRAM part, then taken out of the slot; the game still updates and draws it, as both go over its object list.
-constexpr std::uint32_t kMaxFigurants = 16;
+constexpr std::uint32_t kMaxFigurants = 19; // a hall of 20: all the others, for a hunter in no party
 constexpr std::uint32_t kFigurantEntrySize = 0x100; // a peer entry (0xC8) and the position message replayed (+0xD0)
 std::vector<Figurant> g_figurants;
 std::array<bool, kMaxFigurants> g_pool_used{};
