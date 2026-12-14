@@ -33,6 +33,7 @@
 #include "iso9660.hpp"
 #include "param_sfo.hpp"
 
+#include "hall_roster.hpp"
 #include "host/keymap.hpp"
 #include "host/padmap.hpp"
 
@@ -966,6 +967,72 @@ void on_members_done(Runtime &rt, Context &ctx) {
     }
 }
 
+constexpr std::uint32_t kPeerCount = 0xEE3, kPeerEntries = 0x57C, kPeerEntrySize = 0xC8, kPeerEquipment = 0x40;
+// Player Info reads a private table only during the native update and draw calls.
+// Keep the network's real peers unchanged, even when the party already fills all three rows.
+constexpr std::uint32_t kPeerTableCopy = 0xF00;
+std::uint32_t g_peer_shadow = 0, g_peer_table_saved = 0;
+std::size_t g_player_info_page = 0;
+void player_info_begin(Runtime &rt, Context &ctx, bool update) {
+    if (!g_hall_hub || !region::mh_hall_local_mac || !g_peer_shadow || g_peer_table_saved ||
+        g_figurants.empty() || !hub_in_lobby(rt)) return;
+    auto &m = rt.memory();
+    const auto table = m.load32(*region::mh_peer_table_ptr);
+    const auto cockpit = ctx.gpr[4];
+    if (!table || !m.contains(table, kPeerTableCopy) || !cockpit || !m.contains(cockpit, 0x1178)) return;
+    const auto count = m.load8(table + kPeerCount);
+    if (!count || count > 4) return;
+    const auto read_mac = [&](std::uint32_t address) {
+        hall::Mac mac{};
+        m.copy_out(address, mac);
+        return mac;
+    };
+    const auto local = read_mac(*region::mh_hall_local_mac);
+    std::uint32_t self = 0;
+    hall::Roster roster;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto entry = table + kPeerEntries + i * kPeerEntrySize;
+        const auto mac = read_mac(entry);
+        if (mac == local) self = entry;
+        else roster.add(mac, entry);
+    }
+    if (!self) return;
+    for (const Figurant &f : g_figurants) {
+        if (f.stage == FigurantStage::Live && f.mac != local) roster.add(f.mac, figurant_entry(f));
+    }
+    if (roster.count + 1 <= count) return;
+
+    // 0883A8A4 stores the selected MAC at +0x1172. Follow it if another hunter leaves.
+    const bool status = m.load8(cockpit + 0x57E) == 1;
+    const auto selected = read_mac(cockpit + 0x1172);
+    const auto buttons = update && !status && region::mh_pad_pressed ? m.load32(*region::mh_pad_pressed) : 0u;
+    const int direction = int((buttons & 0x200) != 0) - int((buttons & 0x100) != 0);
+    g_player_info_page = roster.page(g_player_info_page, direction, status ? &selected : nullptr);
+    const auto first = g_player_info_page * hall::Roster::rows;
+    const auto rows = std::min(hall::Roster::rows, roster.count - first);
+    if (update && !status && (direction || m.load8(cockpit + 0x57F) >= rows)) m.store8(cockpit + 0x57F, 0);
+    if (direction) hub_log("[hub] Player Info page %zu, %zu rows, %zu other hunters\n", g_player_info_page + 1, rows, roster.count);
+
+    std::array<std::uint8_t, kPeerTableCopy> copy{};
+    m.copy_out(table, copy);
+    auto entries = std::span(copy).subspan(kPeerEntries);
+    m.copy_out(self, entries.first(kPeerEntrySize));
+    for (std::size_t i = 0; i < rows; ++i) {
+        m.copy_out(roster.hunters[first + i].entry, entries.subspan((i + 1) * kPeerEntrySize, kPeerEntrySize));
+    }
+    copy[kPeerCount] = static_cast<std::uint8_t>(rows + 1);
+    m.copy_in(g_peer_shadow, copy);
+    g_peer_table_saved = table;
+    m.store32(*region::mh_peer_table_ptr, g_peer_shadow);
+}
+void on_player_info_update(Runtime &rt, Context &ctx) { player_info_begin(rt, ctx, true); }
+void on_player_info_draw(Runtime &rt, Context &ctx) { player_info_begin(rt, ctx, false); }
+void on_player_info_end(Runtime &rt, Context &) {
+    if (g_peer_table_saved == 0) return;
+    rt.memory().store32(*region::mh_peer_table_ptr, g_peer_table_saved);
+    g_peer_table_saved = 0;
+}
+
 // The label loop goes past the game's 6 player slots (mh_label_players_bound): index 6 on are the figurants out of the
 // slots, whose Player the loop gets here instead of getPlayer's 0.
 void on_label_player(Runtime &rt, Context &ctx) {
@@ -1064,6 +1131,7 @@ void reserve_staging_block(Runtime &rt) {
         if (const auto block = rt.allocate_user_block("hall hub figurant VRAM parts", kMaxFigurants * kPlayerFixVramSize)) {
             g_figurant_vram = *block;
         }
+        if (const auto block = rt.allocate_user_block("hall hub peer table copy", kPeerTableCopy)) g_peer_shadow = *block;
         std::fprintf(stderr, "[hub] %u figurants: models 0x%08X, VRAM parts 0x%08X (0x%X free after)\n", kMaxFigurants,
                      g_figurant_models, g_figurant_vram, rt.user_free());
     }
@@ -1079,7 +1147,6 @@ void reserve_staging_block(Runtime &rt) {
 // arrival, which load the model again from the entry, as when someone leaves and comes back.
 constexpr std::uint32_t kGameSysEquipment = 0x4C0;   // 6 entries of 12 bytes {u8 kind, u8 piece, u16 id, ...}
 constexpr std::uint32_t kEquipmentEntries = 6, kEquipmentEntrySize = 12;
-constexpr std::uint32_t kPeerCount = 0xEE3, kPeerEntries = 0x57C, kPeerEntrySize = 0xC8, kPeerEquipment = 0x40;
 constexpr std::uint32_t kLobbySlotMacs = 0x50;       // lobby object: the MAC of each player slot, 8 bytes apart
 constexpr std::uint8_t kMessageEquipment = 'E', kMessageVersion = 1;
 constexpr std::size_t kEquipmentMessageSize = 8 + kEquipmentEntries * kEquipmentEntrySize;
@@ -2511,6 +2578,10 @@ int main(int argc, char **argv) {
             runtime.register_hook("mh_players_deleting", &on_players_deleting);
             runtime.register_hook("mh_label_member_rows", &on_member_rows);
             runtime.register_hook("mh_label_members_done", &on_members_done);
+            runtime.register_hook("mh_hall_player_info_update", &on_player_info_update);
+            runtime.register_hook("mh_hall_player_info_updated", &on_player_info_end);
+            runtime.register_hook("mh_hall_player_info_draw", &on_player_info_draw);
+            runtime.register_hook("mh_hall_player_info_drawn", &on_player_info_end);
             if (g_hall_hub) {
                 runtime.set_adhoc_visible_peers(3);
                 runtime.set_adhoc_send_observer(&on_game_datagram_sent);
