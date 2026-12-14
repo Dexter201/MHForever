@@ -45,4 +45,13 @@ inline std::vector<Mac> shown(const Mac &me, bool hosting, const std::vector<Mac
     return party;
 }
 
+// A queue of answers given to the game, one per source: a newer one replaces the older of the same source (the board
+// asks again and again), and past `cap` entries the oldest goes.
+template <class Entry>
+void push_latest(std::vector<Entry> &queue, Entry entry, std::size_t cap) {
+    std::erase_if(queue, [&](const Entry &e) { return e.source == entry.source; });
+    if (queue.size() >= cap) queue.erase(queue.begin());
+    queue.push_back(std::move(entry));
+}
+
 } // namespace mhf::psp::adhoc::hub

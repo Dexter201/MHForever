@@ -631,8 +631,7 @@ void Runtime::set_adhoc_hub_peek(const std::vector<std::array<std::uint8_t, 6>> 
 
 void Runtime::give_adhoc_datagram(const std::array<std::uint8_t, 6> &source, std::vector<std::uint8_t> datagram) {
     auto &inbox = hle::net_state(*this).game_inbox;
-    if (inbox.size() >= 32) inbox.erase(inbox.begin());
-    inbox.push_back({source, std::move(datagram), now_us()});
+    adhoc::hub::push_latest(inbox, hle::NetState::Given{source, std::move(datagram), now_us()}, 32);
 }
 
 void Runtime::set_adhoc_send_observer(AdhocSendObserver observer) { hle::net_state(*this).send_observer = observer; }

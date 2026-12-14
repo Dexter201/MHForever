@@ -3,6 +3,7 @@
 #include "check.hpp"
 
 using mhf::psp::adhoc::hub::Mac;
+using mhf::psp::adhoc::hub::push_latest;
 using mhf::psp::adhoc::hub::seat;
 using mhf::psp::adhoc::hub::shown;
 
@@ -29,4 +30,14 @@ int main() {
     MHF_CHECK((shown(a, false, {}, &host, &host_seats) == std::vector<Mac>{host, b}));
     MHF_CHECK((shown(b, false, {}, &host, &host_seats) == std::vector<Mac>{host, a}));
     return mhf::test::finish("test_adhoc_hub_seats");
+
+    // The board's answers: one per host, the newest kept, the oldest dropped past the cap.
+    struct Given { Mac source; int n; };
+    std::vector<Given> q;
+    push_latest(q, Given{a, 1}, 2);
+    push_latest(q, Given{b, 2}, 2);
+    push_latest(q, Given{a, 3}, 2); // replaces a's, which goes behind b's
+    MHF_CHECK(q.size() == 2 && q[0].source == b && q[1].source == a && q[1].n == 3);
+    push_latest(q, Given{c, 4}, 2); // full: b, the oldest, goes
+    MHF_CHECK(q.size() == 2 && q[0].source == a && q[1].source == c);
 }
